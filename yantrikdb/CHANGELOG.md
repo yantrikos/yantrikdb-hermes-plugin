@@ -3,6 +3,20 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [0.30.0] — 2026-11-29 — engine 0.25.x
+
+### Engine 0.25.x admitted
+
+- The engine range is now `>=0.12.1,!=0.15.0,!=0.15.1,!=0.15.2,<0.26.0`
+  (`pyproject.toml`, both `plugin.yaml` manifests, CI). Engine 0.25.0 keeps
+  schema v55 and only adds to the Python API; see the engine's 0.25.0
+  release notes.
+- Gated on LXC 120 (hermes-lab): this plugin at `e5ea89b` against the engine
+  0.25.0 candidate wheel, with PyPI 0.24.0 as the baseline. Every paired
+  metric delta was 0, both sides shared one ordering signature (12/12), and
+  the plugin's tests passed on 0.25.0 (568 passed).
+- No plugin code changes.
+
 ## [0.29.0] — 2026-11-28 — engine 0.24.x, recall labels reach the engine, write provenance
 
 ### Engine 0.24.x admitted
