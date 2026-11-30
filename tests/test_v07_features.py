@@ -208,14 +208,21 @@ class TestConversationBuffer:
         assert out["ok"] is False
         assert "0.9.0" in out["error"]
 
-    def test_sync_turn_disables_after_attribute_error(
+    def test_sync_turn_keeps_buffer_after_internal_attribute_error(
         self, provider_module, mock_client, monkeypatch, tmp_path,
     ):
+        """An AttributeError raised BY record_turn is a defect in that path.
+
+        The previous version of this test asserted the opposite: it pinned "any
+        AttributeError disables the buffer for the process", which also meant a bug inside
+        record_turn could silently stop all recording. A genuinely missing method is
+        detected by a capability probe instead (see tests/test_write_path_liveness.py).
+        """
         p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
         mock_client.record_turn.side_effect = AttributeError("old engine")
         p.sync_turn("a", "b")
         _join_sync(p)
-        assert p._conversation_buffer_unavailable is True
+        assert p._conversation_buffer_unavailable is False
 
     def test_surfacing_block_opt_in(
         self, provider_module, mock_client, monkeypatch, tmp_path,
