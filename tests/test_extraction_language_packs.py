@@ -122,7 +122,9 @@ def test_cache_is_a_cache_not_a_store(ext):
     assert cache.decide(key, session_id="s1", correction=False) == "new"
     cache.remember(key, rid="r1", session_id="s1")
     assert cache.decide(key, session_id="s1", correction=False) == "repeat"
-    assert cache.decide(key, session_id="s2", correction=False) == "confirm"
+    # A cross-session repeat is new evidence, not a duplicate: it must reach the
+    # write path (tagged), not disappear.
+    assert cache.decide(key, session_id="s2", correction=False) == "support"
     # no persistence surface: a fresh instance is empty, by design
     assert ext.ConfirmationCache().decide(key, session_id="s2", correction=False) == "new"
     assert not hasattr(cache, "save")
@@ -135,6 +137,35 @@ def test_same_slot_different_value_is_new_unless_marked_correction(ext):
     newer = ext.FactKey.of(slot="location.residence", value="Potsdam")
     assert cache.decide(newer, session_id="s2", correction=False) == "new"
     assert cache.decide(newer, session_id="s2", correction=True) == "supersede"
+
+
+def test_key_is_scoped_by_namespace_and_subject(ext):
+    a = ext.FactKey.of(slot="location.residence", value="Berlin",
+                       namespace="ns-a", subject="user")
+    b = ext.FactKey.of(slot="location.residence", value="Berlin",
+                       namespace="ns-b", subject="user")
+    c = ext.FactKey.of(slot="location.residence", value="Berlin",
+                       namespace="ns-a", subject="agent")
+    cache = ext.ConfirmationCache()
+    assert cache.decide(a, session_id="s1", correction=False) == "new"
+    cache.remember(a, rid="r-a", session_id="s1")
+    # another namespace or another speaker is NOT the same fact
+    assert cache.decide(b, session_id="s1", correction=False) == "new"
+    assert cache.decide(c, session_id="s1", correction=False) == "new"
+    assert cache.decide(a, session_id="s2", correction=False) == "support"
+
+
+def test_eviction_clears_the_slot_index(ext):
+    cache = ext.ConfirmationCache(max_entries=2)
+    for value in ("Berlin", "Paris", "Rom"):
+        cache.remember(ext.FactKey.of(slot="location.residence", value=value),
+                       rid="r", session_id="s")
+    stats = cache.stats()
+    assert stats["entries"] == 2
+    # The index must not keep the evicted value alive.
+    assert stats["slot_values"] == 2
+    cache.reset()
+    assert cache.stats()["slot_values"] == 0
 
 
 def test_value_normalisation_is_shallow(ext):
@@ -157,6 +188,15 @@ def test_claim_rejects_object_that_is_not_in_the_text(ext):
 
 
 # -- advertised languages ------------------------------------------------
+def test_new_pipeline_and_dedup_are_opt_in(provider_module):
+    import importlib as _il
+    YantrikDBConfig = _il.import_module(provider_module.__name__ + ".client").YantrikDBConfig
+    cfg = YantrikDBConfig()
+    assert cfg.extraction_pipeline == "legacy"
+    assert cfg.extraction_dedup == "off"
+    assert cfg.extraction_languages == "auto"
+
+
 def test_only_measured_languages_are_advertised(ext):
     assert ext.supported_languages() == ["de", "en"]
     assert "fr" in sub(ext, "registry").experimental()

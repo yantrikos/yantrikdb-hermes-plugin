@@ -19,14 +19,14 @@ CASES: list[tuple] = []
 
 
 def add(lang: str, text: str, expect: list[tuple[str, str]] | list[tuple[str, str, int]] = (), *,
-        note: str = "", negative: bool = False) -> None:
+        note: str = "", negative: bool = False, **extra) -> None:
     n = sum(1 for c in CASES if c[1] == lang) + 1
     ex = []
     for item in expect:
         slot, value = item[0], item[1]
         pol = item[2] if len(item) > 2 else 1
         ex.append({"slot": slot, "value": value, "polarity": pol})
-    CASES.append((f"{lang}-{n:03d}", lang, text, ex, note, negative))
+    CASES.append((f"{lang}-{n:03d}", lang, text, ex, note, negative, extra))
 
 
 # ---------------------------------------------------------------------------
@@ -62,16 +62,17 @@ add("de", "Mein Betriebssystem ist Debian.", [("attribute.betriebssystem", "Debi
 add("de", "Meine Programmiersprache ist Rust.", [("attribute.programmiersprache", "Rust")])
 add("de", "Meine Lieblingssprache ist Python.", [("attribute.sprache", "Python")])
 add("de", "Vielleicht wohne ich in Berlin.", [("location.residence", "Berlin")],
-    note="uncertain: a candidate, but must carry modality=uncertain")
+    note="uncertain: a candidate, but must carry modality=uncertain",
+    modality="uncertain")
 add("de", "Angeblich arbeite ich bei Siemens.", [("work.employer", "Siemens")],
-    note="reported: modality=reported")
+    note="reported: modality=reported", modality="reported")
 
 # German — negations and corrections (still facts, polarity -1 / 1)
 add("de", "Ich wohne nicht in Berlin.", [("location.residence", "Berlin", -1)])
 add("de", "Ich arbeite nicht bei Siemens.", [("work.employer", "Siemens", -1)])
 add("de", "Ich komme nicht aus Hamburg.", [("location.origin", "Hamburg", -1)])
 add("de", "Nein, ich wohne inzwischen in Potsdam.", [("location.residence", "Potsdam")],
-    note="correction marker is not a negation")
+    note="correction marker is not a negation", correction=True)
 
 # German — negatives
 add("de", "Ich bin müde.", negative=True)
@@ -139,9 +140,9 @@ add("en", "I do not work at Acme.", [("work.employer", "Acme", -1)])
 add("en", "I'm not from Portugal.", [("location.origin", "Portugal", -1)])
 add("en", "I do not prefer tabs.", [("preference", "tabs", -1)])
 add("en", "Maybe I live in Berlin.", [("location.residence", "Berlin")],
-    note="uncertain modality")
+    note="uncertain modality", modality="uncertain")
 add("en", "Apparently I work at Acme.", [("work.employer", "Acme")],
-    note="reported modality")
+    note="reported modality", modality="reported")
 
 # English — negatives
 add("en", "I am tired.", negative=True)
@@ -195,11 +196,13 @@ add("mixed", "No idea — ich wohne nicht in Berlin.", [("location.residence", "
 
 
 def main() -> None:
-    for cid, lang, text, expect, note, negative in CASES:
-        print(json.dumps({
+    for cid, lang, text, expect, note, negative, extra in CASES:
+        row = {
             "id": cid, "lang": lang, "text": text, "expect": expect,
             "negative": bool(negative or not expect), "note": note,
-        }, ensure_ascii=False))
+        }
+        row.update(extra)
+        print(json.dumps(row, ensure_ascii=False))
 
 
 if __name__ == "__main__":

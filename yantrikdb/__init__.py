@@ -2610,17 +2610,28 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     self._fact_ledger = ConfirmationCache()
                 key = FactKey.of(
                     slot=slot, value=value, polarity=getattr(c, "polarity", 1),
+                    namespace=namespace, subject=speaker,
                 )
                 decision = self._fact_ledger.decide(
                     key, session_id=snapshot_sid,
                     correction=bool(getattr(c, "correction", False)),
                 )
-                if decision in ("confirm", "repeat"):
-                    self._extraction_note("discarded", decision)
+                if decision == "repeat":
+                    # Same session, same fact, same event shape: the same event
+                    # arriving twice. Suppress and count; nothing is lost.
+                    self._extraction_note("discarded", "repeat")
                     self._fact_ledger.remember(key, rid=None, session_id=snapshot_sid)
                     continue
+                if decision == "support":
+                    # Another session asserting the same fact is new evidence,
+                    # not a duplicate. Write it and point at what it confirms.
+                    confirmed = self._fact_ledger.rid_for(key)
+                    if confirmed:
+                        c.metadata["confirmation_of"] = confirmed
+                    c.metadata.setdefault("evidence", "support")
                 if decision == "supersede":
                     c.metadata["supersedes_slot"] = slot
+                    c.metadata.setdefault("evidence", "correction")
             try:
                 meta = {
                     "session_id": snapshot_sid,

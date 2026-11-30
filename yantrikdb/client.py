@@ -374,19 +374,19 @@ class YantrikDBConfig:
     extraction_enabled: bool = True
     extraction_tier: str = "cheap"
     extraction_certainty: float = 0.4
-    # Which implementation of the cheap tier runs: ``packs`` (the modular
-    # multilingual pipeline, default) or ``legacy`` (the English-only regexes
-    # shipped before it). ``legacy`` exists so a deployment can pin the old
-    # behaviour while a pack is being fixed, not as the recommended setting.
-    extraction_pipeline: str = "packs"
+    # Which implementation of the cheap tier runs. **Opt-in**: ``legacy`` (the
+    # English-only regexes) stays the default until the pack pipeline's evidence
+    # and isolation contracts are measured on an unseen holdout. Set
+    # ``packs`` to enable the multilingual pipeline.
+    extraction_pipeline: str = "legacy"
     # ``auto`` = per-sentence identification; or a comma list of ISO codes
     # ("de,en") to force routing for a known user profile.
     extraction_languages: str = "auto"
-    # ``structural`` = do not write a fact whose slot+normalized value+polarity
-    # is already in the process ledger (a confirmation, not a duplicate);
-    # ``off`` = write every candidate. See extraction/dedup.py for what the
-    # ledger does and does not guarantee.
-    extraction_dedup: str = "structural"
+    # ``structural`` = suppress only a *same-session* repeat of the same fact;
+    # a cross-session repeat is written as supporting evidence. Default ``off``
+    # until the isolation and evidence contracts are proven. See
+    # extraction/dedup.py for what the cache does and does not guarantee.
+    extraction_dedup: str = "off"
     # ``asserted`` = only write facts stated as true; ``all`` = also write
     # uncertain/reported/hypothetical candidates, tagged with their modality.
     extraction_write_modality: str = "asserted"
@@ -663,15 +663,15 @@ class YantrikDBConfig:
                 _profile_env("YANTRIKDB_EXTRACTION_CERTAINTY"), 0.4,
             ),
             extraction_pipeline=(
-                _profile_env("YANTRIKDB_EXTRACTION_PIPELINE", "packs").strip().lower()
-                or "packs"
+                _profile_env("YANTRIKDB_EXTRACTION_PIPELINE", "legacy").strip().lower()
+                or "legacy"
             ),
             extraction_languages=(
                 _profile_env("YANTRIKDB_EXTRACTION_LANGUAGES", "auto").strip() or "auto"
             ),
             extraction_dedup=(
-                _profile_env("YANTRIKDB_EXTRACTION_DEDUP", "structural").strip().lower()
-                or "structural"
+                _profile_env("YANTRIKDB_EXTRACTION_DEDUP", "off").strip().lower()
+                or "off"
             ),
             extraction_write_modality=(
                 _profile_env("YANTRIKDB_EXTRACTION_WRITE_MODALITY", "asserted")

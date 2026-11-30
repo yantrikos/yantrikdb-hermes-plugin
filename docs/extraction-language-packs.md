@@ -92,13 +92,14 @@ only thing it decides is whether a candidate is written **now**.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `extraction_pipeline` | `packs` | `packs` (this module) or `legacy` (English regexes) |
+| `extraction_pipeline` | `legacy` | **opt-in**: `packs` enables this module |
 | `extraction_languages` | `auto` | per-sentence identification, or `de,en` to force |
-| `extraction_dedup` | `structural` | skip a fact already written in this process |
+| `extraction_dedup` | `off` | **opt-in** `structural`: suppress a same-session repeat |
 | `extraction_write_modality` | `asserted` | only stated-as-true facts are written |
 
-`extraction_pipeline: "legacy"` restores the previous behaviour exactly; the
-legacy module is untouched.
+Both the pipeline and the dedup gate are **opt-in** until the evidence and
+isolation contracts below are measured on an unseen blinded holdout. The default
+install behaves exactly as before; the legacy module is untouched.
 
 ## Measurements
 
@@ -124,16 +125,49 @@ python benchmarks/extraction/run.py --dataset benchmarks/extraction/dataset-hold
 
 ### Held-out set (independent author, first untuned run)
 
+All three arms, strict scoring (normalised equality; no substring matching):
+
 | Arm | P | R | de F1 | en F1 | mixed F1 | fr F1 |
 |---|---|---|---|---|---|---|
-| **this module** | **0.952** | **0.556** | 0.727 | 0.696 | 0.400 | 0.857 (n=6) |
+| plugin `extractor.py` (legacy) | 0.750 | 0.167 | 0.250 | 0.400 | 0.000 | 0.000 |
 | `yantrik-extractor-de` | 1.000 | 0.278 | 0.600 | 0.444 | 0.000 | 0.000 |
+| **this module** | **0.905** | **0.528** | 0.727 | 0.609 | 0.400 | 0.857 (n=6) |
+
+A relaxed number is computed next to the strict one and is *never* the reported
+figure: containment is allowed only for `location.*` and `work.employer`, and
+only when the extra tokens are a known administrative or legal suffix.
+
+### Dimension accuracy (dev set, only where annotated)
+
+| Dimension | n | accuracy |
+|---|---|---|
+| modality (uncertain vs reported) | 4 | 0.75 |
+| correction flag | 1 | 1.00 |
+| tense | 0 | not annotated |
+| speaker attribution | 0 | not annotated |
+
+The two unannotated dimensions are the reason the next holdout is being written
+with them in the schema: a number nobody measured is not a number.
 
 **The gap is the finding.** Precision held (0.95), recall fell from 0.985 to
 0.556: the packs recognise the shapes they were written on and miss sentences
 phrased differently. That is exactly the failure mode a development set hides,
 and it is the reason this PR is a draft. The holdout is now **frozen**: further
 work is validated against a new, again unseen set, not against this one.
+
+## Contract hardening (review round, 2026-11-30)
+
+Seven findings from the review of the draft, all addressed:
+
+| Finding | Fix |
+|---|---|
+| `FactKey` had no namespace or subject → two users' facts collide | key carries `namespace` and `subject`; test proves another namespace or speaker is `new`, not a duplicate |
+| A cross-session confirmation was silently discarded | `support` is now a **write** tagged with the rid it confirms; only a same-session repeat is suppressed |
+| `_evict_one` left values in the slot index | the index is a reference-counted map and eviction decrements/removes; test asserts `slot_values` after eviction |
+| `--pipeline all` did not run legacy | fixed; all three arms run on both sets |
+| `run_vela` re-imported per sentence | loaded once; initialisation (≈11.9 ms) reported separately from per-sentence latency |
+| `_values_match` used substring matching everywhere | strict by default; documented tolerance only for place/organisation suffixes, reported separately |
+| only slot/value/polarity measured | modality, correction, tense and speaker are scored wherever the case annotates them |
 
 ## Known limits
 

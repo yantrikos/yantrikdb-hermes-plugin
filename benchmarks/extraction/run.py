@@ -48,17 +48,49 @@ SLOT_FOR_LEGACY = {
 }
 
 
+_ARTICLES = ("der ", "die ", "das ", "dem ", "den ", "the ", "le ", "la ", "les ")
+
+
 def _norm(value: str) -> str:
-    return " ".join(str(value).casefold().split()).strip(" .,;:!?\"'„“”")
+    """Normalise both the annotation and the candidate identically.
+
+    The extractor strips one leading article from place and organisation values
+    by design (documented in ``packs/base.py``); the annotation keeps the
+    sentence's wording. Normalising both sides is the fair comparison — it is
+    not a tolerance for a different value.
+    """
+    v = " ".join(str(value).casefold().split()).strip(" .,;:!?\"'„“”")
+    for art in _ARTICLES:
+        if v.startswith(art):
+            return v[len(art):]
+    return v
 
 
-def _values_match(expected: str, got: str) -> bool:
+#: Slots where a *documented* tolerance is allowed, and only in relaxed mode.
+#: A place captured with an administrative suffix ("Berlin Mitte") or an
+#: organisation with a legal form ("SAP SE") is the same value for a fact store,
+#: but the strict number is reported next to the relaxed one, never instead.
+TOLERANCE_SLOTS = {
+    "location.residence", "location.origin", "work.employer",
+}
+TOLERANCE_SUFFIXES = {"mitte", "nord", "sued", "süd", "west", "ost", "se", "ag",
+                      "gmbh", "ltd", "inc", "corp", "co", "kg", "e.v.", "e.v"}
+
+
+def _values_match(expected: str, got: str, slot: str, *, relaxed: bool) -> bool:
+    """Strict: normalised equality. Relaxed: a labelled tolerance for names."""
     e, g = _norm(expected), _norm(got)
     if e == g:
         return True
-    if len(e) >= 3 and len(g) >= 3 and (e in g or g in e):
-        return True
-    return False
+    if not relaxed or slot not in TOLERANCE_SLOTS:
+        return False
+    if not (len(e) >= 3 and len(g) >= 3):
+        return False
+    short, long = (e, g) if len(e) <= len(g) else (g, e)
+    if not long.startswith(short) and not long.endswith(short):
+        return False
+    extra = long.replace(short, " ", 1).split()
+    return bool(extra) and all(tok.strip(".,") in TOLERANCE_SUFFIXES for tok in extra)
 
 
 def _legacy_slot(candidate) -> str | None:
@@ -106,7 +138,9 @@ def run_legacy(text: str) -> list[dict]:
 def run_packs(text: str) -> list[dict]:
     from yantrikdb.extraction import extract
     return [
-        {"slot": c.slot, "value": c.value, "polarity": c.polarity, "pattern": c.pattern}
+        {"slot": c.slot, "value": c.value, "polarity": c.polarity,
+         "pattern": c.pattern, "modality": c.modality, "tense": c.tense,
+         "correction": c.correction, "subject": c.subject}
         for c in extract(text)
     ]
 
@@ -127,8 +161,22 @@ def _load_vela():
     return mod
 
 
+_VELA = None
+
+
+def init_vela() -> float:
+    """Load the module once; return the initialisation time in ms."""
+    global _VELA
+    if _VELA is not None:
+        return 0.0
+    import time as _t
+    t0 = _t.perf_counter()
+    _VELA = _load_vela()
+    return (_t.perf_counter() - t0) * 1000.0
+
+
 def run_vela(text: str) -> list[dict]:
-    mod = _load_vela()
+    mod = _VELA or _load_vela()
     out = []
     for c in mod.extract_candidates(text):
         slot = _legacy_slot(c)
@@ -139,8 +187,13 @@ def run_vela(text: str) -> list[dict]:
     return out
 
 
+ATTR_DIMS = ("modality", "tense", "correction", "subject")
+
+
 def score(cases: list[dict], runner) -> dict:
     per_lang: dict[str, dict] = {}
+    dims = {d: {"n": 0, "ok": 0} for d in ATTR_DIMS}
+    relaxed_tp = relaxed_fp = 0
     latencies: list[float] = []
     errors: list[dict] = []
     for case in cases:
@@ -165,13 +218,32 @@ def score(cases: list[dict], runner) -> dict:
                     continue
                 if exp.get("polarity", 1) != cand["polarity"]:
                     continue
-                if _values_match(exp["value"], cand["value"]):
+                if _values_match(exp["value"], cand["value"], exp["slot"], relaxed=False):
                     used[i] = True
                     hit = True
                     bucket["tp"] += 1
+                    if _values_match(exp["value"], cand["value"], exp["slot"], relaxed=True):
+                        relaxed_tp += 1
+                    else:
+                        relaxed_tp += 0
+                    # dimension accuracy, only where the case annotates it
+                    for dim in ATTR_DIMS:
+                        want = exp.get(dim, case.get(dim))
+                        if want is None:
+                            continue
+                        dims[dim]["n"] += 1
+                        got = cand.get(dim)
+                        if dim == "correction":
+                            ok = bool(got) == bool(want)
+                        elif dim == "subject":
+                            ok = str(got) == str(want)
+                        else:
+                            ok = str(got) == str(want)
+                        dims[dim]["ok"] += 1 if ok else 0
                     break
             if not hit:
                 bucket["fp"] += 1
+                relaxed_fp += 1
                 bucket["false_positives"].append({
                     "id": case["id"], "text": case["text"],
                     "slot": cand["slot"], "value": cand["value"],
@@ -210,6 +282,16 @@ def score(cases: list[dict], runner) -> dict:
             "recall": round(overall_tp / (overall_tp + overall_fn), 3) if overall_tp + overall_fn else 0.0,
         },
         "per_language": summary,
+        "dimensions": {
+            d: {"n": v["n"], "ok": v["ok"],
+                "acc": round(v["ok"] / v["n"], 3) if v["n"] else None}
+            for d, v in dims.items()
+        },
+        "relaxed": {
+            "tp": relaxed_tp, "fp": relaxed_fp,
+            "note": "subset of strict TP that names also match under the "
+                    "documented suffix tolerance; strict is the reported number",
+        },
         "latency_ms": {
             "p50": round(statistics.median(latencies), 3),
             "p95": round(lat[int(len(lat) * 0.95) - 1], 3) if lat else 0.0,
@@ -229,12 +311,16 @@ def main() -> None:
 
     cases = [json.loads(line) for line in Path(args.dataset).read_text().splitlines() if line.strip()]
     result: dict[str, dict] = {}
-    if args.pipeline in ("legacy", "both"):
+    if args.pipeline in ("legacy", "both", "all"):
         result["legacy"] = score(cases, run_legacy)
     if args.pipeline in ("packs", "both", "all"):
         result["packs"] = score(cases, run_packs)
     if args.pipeline in ("vela", "all"):
+        init_ms = init_vela()
         result["vela-de"] = score(cases, run_vela)
+        result["vela-de"]["latency_ms"]["init"] = round(init_ms, 2)
+        result["vela-de"]["latency_ms"]["note"] = (
+            "init measured separately; per-sentence numbers exclude it")
 
     for name, res in result.items():
         print(f"== {name}")
