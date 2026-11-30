@@ -3,6 +3,34 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [Unreleased] — lifecycle request identity and serialised maintenance
+
+### Fixed — #122
+
+- **A prefetched block belongs to one request.** It is published only for the
+  turn and session that queued it; a superseded request, a session switch, or
+  a teardown before publication drops it (checked once, immediately before
+  the write).
+- **One maintenance pass at a time.** The periodic, session-end, explicit-tool
+  and teardown entry points share one non-blocking lock across `think()`,
+  trigger drain and gap tasks. A second entry is skipped and recorded.
+- **A transient maintenance error is not retried.** `think()` is a POST with
+  no idempotency key, so an immediate replay could duplicate a partially
+  committed pass; the next cadence attempt is the retry.
+- Teardown waits for the lock and the maintenance thread under a bounded
+  budget and then proceeds. A call already inside the engine cannot be
+  cancelled from Python; the guarantee is "returns within N seconds".
+- `initialize()` after `shutdown()` clears the stopping flags, so a reused
+  provider instance writes and maintains normally again.
+- `on_session_switch()` no longer joins a running prefetch worker; the
+  generation bump invalidates it, so the wait only added latency. Visible
+  behaviour change: a recall slower than the gap between `queue_prefetch()`
+  and the next turn's `prefetch()` now yields no block rather than waiting up
+  to `_PREFETCH_JOIN_SECS`.
+- `yantrikdb_stats` reports `maintenance.consecutive_failures` and
+  `maintenance.last_ok_at` (UTC, wall clock). Additive; existing keys
+  unchanged.
+
 ## [0.30.0] — 2026-11-29 — engine 0.25.x
 
 ### Engine 0.25.x admitted

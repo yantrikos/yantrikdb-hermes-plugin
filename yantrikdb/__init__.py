@@ -42,6 +42,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -187,6 +188,14 @@ _BREAKER_THRESHOLD = 5
 _BREAKER_COOLDOWN = 120.0
 
 _PREFETCH_JOIN_SECS = 3.0
+# Maintenance calls are never retried inside a pass: a transient POST failure
+# may mean the engine committed the request before the response was lost.
+# Bounded wait for the maintenance lock at teardown: the pass may be stuck inside the
+# engine, which cannot be cancelled from Python. The wait keeps teardown prompt.
+_MAINTENANCE_SHUTDOWN_WAIT = 5.0
+# Upper bound on concurrent prefetch workers. Reaching it skips the NEW request
+# (no queueing), so one slow recall never delays the following turns.
+_PREFETCH_MAX_WORKERS = 2
 _SYNC_JOIN_SECS = 5.0
 _SESSION_END_JOIN_SECS = 10.0
 
@@ -1545,6 +1554,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._last_maintenance_turn: int = 0
         self._last_maintenance_at: float = 0.0
         self._maintenance_thread: threading.Thread | None = None
+        # One lock for every maintenance entry point (periodic, session end,
+        # explicit think, shutdown). Non-blocking at the background paths: a second
+        # pass is skipped and recorded, never queued behind the first.
+        self._maintenance_lock = threading.Lock()
+        self._maintenance_shutdown = False
+        self._last_maintenance_ok_at = 0.0
+        self._maintenance_failures = 0
         # issue #87 — the FIRST maintenance failure is reported at WARNING,
         # later ones at DEBUG. Self-maintenance runs unattended, so a purely
         # DEBUG failure is indistinguishable from "nothing to consolidate":
@@ -1553,8 +1569,23 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # unreachable store cannot flood a long-running agent's log.
         self._maintenance_failure_warned: bool = False
 
-        self._prefetch_results: dict[str, str] = {}
         self._prefetch_lock = threading.Lock()
+        # Request identity for the prefetch cache. A block is served only for the
+        # request that is still current: queueing bumps the request generation, a
+        # session switch or a shutdown bumps the session generation. A worker that
+        # finishes late therefore cannot be served (its request is superseded) and
+        # cannot resurrect a slot the switch already cleared — the validity check
+        # runs immediately before publication, not only at serve time.
+        self._prefetch_generation = 0
+        # The request window closes the moment the turn that consumes it starts.
+        # A worker publishing after that point is late by definition, even if no
+        # newer queue has happened yet.
+        self._prefetch_closed_request = 0
+        self._prefetch_active_session = ""
+        self._session_generation = 0
+        self._prefetch_pending: dict[str, Any] | None = None
+        self._prefetch_workers: set[threading.Thread] = set()
+        self._shutting_down = False
         self._prefetch_thread: threading.Thread | None = None
         self._sync_thread: threading.Thread | None = None
 
@@ -1583,7 +1614,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # v0.5.0+ Wave A — active-memory caches populated by the prefetch
         # background thread, drained by system_prompt_block().
         # A2: skill_search hits per session_id key.
-        self._prefetch_skills: dict[str, list[dict[str, Any]]] = {}
+
         # A3: unresolved conflicts polled at most every
         # pending_conflicts_poll_seconds.
         self._pending_conflicts: list[dict[str, Any]] = []
@@ -1847,6 +1878,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
             self._cron_skipped = True
             return
 
+        # A provider instance may be reused after shutdown. The generation
+        # advanced there still rejects any old background worker.
+        self._shutting_down = False
+        self._maintenance_shutdown = False
+        self._cron_skipped = False
         self._session_id = session_id or ""
         hermes_home_raw = kwargs.get("hermes_home")
         hermes_home = Path(hermes_home_raw) if hermes_home_raw else None
@@ -2002,12 +2038,32 @@ class YantrikDBMemoryProvider(MemoryProvider):
             self._pack_context_cache = None
             self._pack_namespace_cache = None
 
-        for t in (self._prefetch_thread, self._sync_thread):
-            if t and t.is_alive():
-                t.join(timeout=_SYNC_JOIN_SECS)
+        # Order matters: the generation bump and the shutting-down flag come first,
+        # so a worker that is still running sees an invalid request at its next
+        # publication/write check instead of racing the teardown below.
+        self._shutting_down = True
         with self._prefetch_lock:
-            self._prefetch_results.clear()
-            self._prefetch_skills.clear()
+            self._session_generation += 1
+            self._prefetch_generation += 1
+            self._prefetch_pending = None
+            self._prefetch_active_session = ""
+        self._maintenance_shutdown = True
+        if not self._maintenance_lock.acquire(timeout=_MAINTENANCE_SHUTDOWN_WAIT):
+            # A pass that is stuck inside the engine cannot be cancelled. Shutdown
+            # must still return, so the guarantee is bounded, not absolute.
+            logger.warning(
+                "YantrikDB shutdown: maintenance still running after %.1fs; "
+                "proceeding — the in-flight engine call cannot be cancelled",
+                _MAINTENANCE_SHUTDOWN_WAIT,
+            )
+        else:
+            self._maintenance_lock.release()
+        for t in (self._prefetch_thread, self._sync_thread, self._maintenance_thread):
+            if t and t.is_alive():
+                # The maintenance pass may be stuck inside the engine; the join must be
+                # as bounded as the lock wait above, or teardown inherits its hang.
+                budget = _MAINTENANCE_SHUTDOWN_WAIT if t is self._maintenance_thread else _SYNC_JOIN_SECS
+                t.join(timeout=budget)
         self._pending_conflicts = []
         self._pending_conflicts_last_poll = 0.0
         self._prior_assistant_by_session.clear()
@@ -2025,8 +2081,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
         **kwargs: Any,
     ) -> None:
         """Update cached per-session state when Hermes changes session id."""
-        if self._prefetch_thread and self._prefetch_thread.is_alive():
-            self._prefetch_thread.join(timeout=_PREFETCH_JOIN_SECS)
+        # No join here: the generation bump below invalidates every running
+        # prefetch worker, so waiting would only add latency to a switch.
         if self._sync_thread and self._sync_thread.is_alive():
             self._sync_thread.join(timeout=_SYNC_JOIN_SECS)
 
@@ -2036,16 +2092,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # A reset/new conversation should not consume stale prefetched recall.
         # For resume/branch/compression, drop only the session we just left;
         # the new session has its own cache slot if one was queued explicitly.
+        # One generation bump invalidates every worker that is still running and
+        # every block queued for the session we left; a late worker can no longer
+        # resurrect a slot (its publication check fails in _publish_prefetch).
         with self._prefetch_lock:
-            if reset:
-                self._prefetch_results.clear()
-                self._prefetch_skills.clear()
-            elif old_session_id:
-                self._prefetch_results.pop(old_session_id, None)
-                self._prefetch_skills.pop(old_session_id, None)
-            if parent_session_id:
-                self._prefetch_results.pop(parent_session_id, None)
-                self._prefetch_skills.pop(parent_session_id, None)
+            self._session_generation += 1
+            self._prefetch_generation += 1
+            self._prefetch_pending = None
+            self._prefetch_active_session = ""
         # Wave B prior-assistant buffer is session-scoped; clear by key.
         if reset:
             self._prior_assistant_by_session.clear()
@@ -2272,16 +2326,64 @@ class YantrikDBMemoryProvider(MemoryProvider):
             + self._format_agenda_block()
         )
 
+    def _publish_prefetch(
+        self, request: int, session_key: str, session_gen: int,
+        block: str, skills: list[dict[str, Any]],
+    ) -> bool:
+        """Publish one request's results — or nothing. Single validity check, single write."""
+        if not block and not skills:
+            return False
+        with self._prefetch_lock:
+            if (
+                request <= self._prefetch_closed_request
+                or request != self._prefetch_generation
+                or session_gen != self._session_generation
+                or session_key != self._prefetch_active_session
+            ):
+                logger.debug(
+                    "YantrikDB prefetch dropped: request %s superseded "
+                    "(current request %s, session generation %s vs %s)",
+                    request, self._prefetch_generation, session_gen, self._session_generation,
+                )
+                return False
+            self._prefetch_pending = {
+                "request": request,
+                "session": session_key,
+                "block": block or "",
+                "skills": list(skills or []),
+                "turn": None,
+            }
+            return True
+
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         if self._cron_skipped or self._client is None:
             return ""
-        if self._prefetch_thread and self._prefetch_thread.is_alive():
-            self._prefetch_thread.join(timeout=_PREFETCH_JOIN_SECS)
-        key = session_id or self._session_id or "__default__"
+        # No join: waiting for a slow worker is what turns one late recall into a
+        # blocked turn. The cache is validated by identity instead — a worker whose
+        # request is no longer current publishes nothing (see _publish_prefetch),
+        # so an unfinished block simply does not exist yet and this turn gets "".
+        key = session_id or self._session_id or ""
         with self._prefetch_lock:
-            result = self._prefetch_results.pop(key, "")
-            if not result and key != "__default__":
-                result = self._prefetch_results.pop("__default__", "")
+            if key != self._prefetch_active_session:
+                # Nothing was queued for this key (or the caller asks for another
+                # session): do not close the window that belongs to someone else.
+                return ""
+            # Serving attempt closes the current request window: whoever is still
+            # running for it is late and will be dropped at publication.
+            self._prefetch_closed_request = self._prefetch_generation
+            entry = self._prefetch_pending
+            if entry is None or entry.get("session") != key or entry.get("request") != self._prefetch_generation:
+                return ""
+            # One request may serve both surfaces — but only within the turn that first
+            # touched it. The turn number is the identity, not the session.
+            entry_turn = entry.get("turn")
+            if entry_turn is not None and entry_turn != self._turn_number:
+                self._prefetch_pending = None
+                return ""
+            entry["turn"] = self._turn_number
+            result = entry.pop("block", "") or ""
+            if not entry.get("skills"):
+                self._prefetch_pending = None
         if not result:
             return ""
         # Hermes injects this into the CURRENT TURN'S `role: user` message, so
@@ -2308,19 +2410,23 @@ class YantrikDBMemoryProvider(MemoryProvider):
         if self._breaker_open():
             return
 
-        # Cache key is session-scoped, which is owner-scoped in practice:
-        # Hermes creates one provider instance per gateway-init, and each
-        # provider's owner identity is locked at initialize() time. If
-        # Hermes ever shares one provider across multiple owner identities,
-        # this key would need to include the owner shard.
-        key = session_id or self._session_id or "__default__"
+        # Request identity, not a session-only key. `queue_prefetch` runs at the end of
+        # turn N and `prefetch` at the start of N+1; a worker that finishes later than
+        # that must not be served at all. Bumping the request generation supersedes every
+        # earlier worker, and the session generation (bumped by switch/reset/teardown)
+        # invalidates everything from the previous session.
+        key = session_id or self._session_id or ""
         cfg = self._config
         client = self._client
+        request = 0
+        session_gen = 0
 
         def _run() -> None:
             # A1: recall with min-score filter + token budget cap. Existing
             # Hermes plumbing calls prefetch() which pops this cache —
             # filtering here means low-quality hits never enter the prompt.
+            block = ""
+            skills_out: list[dict[str, Any]] = []
             try:
                 results = self._recall_with_base_fallback(query, top_k=5)
                 if cfg is not None:
@@ -2337,15 +2443,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     char_cap = cfg.auto_recall_token_budget * 4
                     if len(block) > char_cap:
                         block = block[:char_cap].rsplit("\n", 1)[0] + "\n- …"
-                if block:
-                    with self._prefetch_lock:
-                        self._prefetch_results[key] = block
                 self._record_success()
             except YantrikDBClientError as e:
                 logger.debug("YantrikDB prefetch rejected: %s", e)
             except YantrikDBError as e:
                 self._record_failure()
                 logger.debug("YantrikDB prefetch failed: %s", e)
+            except Exception as e:  # noqa: BLE001 - never lose the memory block to a formatting bug
+                logger.debug("YantrikDB prefetch formatting failed: %s", e)
 
             # A2: skill auto-attach. Same background thread piggybacks on
             # the recall round-trip — one user turn → one bg pass that
@@ -2360,10 +2465,18 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         s for s in (resp.get("skills") or [])
                         if (s.get("score") or 0.0) >= cfg.auto_skill_min_score
                     ][: cfg.auto_skill_max_bodies]
-                    with self._prefetch_lock:
-                        self._prefetch_skills[key] = skills
+                    skills_out = skills
                 except (YantrikDBClientError, YantrikDBError) as e:
                     logger.debug("YantrikDB skill auto-attach failed: %s", e)
+                except Exception as e:  # noqa: BLE001 - a broken skill backend must not void the block
+                    logger.debug("YantrikDB skill auto-attach failed unexpectedly: %s", e)
+
+            # One publication for one request: the memory block and the skill block
+            # are always the SAME request's results, or neither is published. The
+            # validity check runs here, immediately before the write, so a worker
+            # whose request was superseded (newer turn, session switch, shutdown)
+            # cannot populate the slot at all.
+            self._publish_prefetch(request, key, session_gen, block, skills_out)
 
             # A3: pending conflicts. Cheap call — poll at most once per
             # configured interval so per-turn cost is amortized.
@@ -2380,10 +2493,28 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     except (YantrikDBClientError, YantrikDBError) as e:
                         logger.debug("YantrikDB conflicts poll failed: %s", e)
 
-        self._prefetch_thread = threading.Thread(
-            target=_run, daemon=True, name="yantrikdb-prefetch",
-        )
-        self._prefetch_thread.start()
+        # Reserve the slot INSIDE the lock: capacity check, registration and thread
+        # creation must not be separable, or two concurrent queue_prefetch() calls both
+        # pass the check and both start a worker.
+        with self._prefetch_lock:
+            self._prefetch_workers = {w for w in self._prefetch_workers if w.is_alive()}
+            if len(self._prefetch_workers) >= _PREFETCH_MAX_WORKERS:
+                logger.debug(
+                    "YantrikDB prefetch skipped: %d worker(s) still running for this provider",
+                    len(self._prefetch_workers),
+                )
+                return
+            self._prefetch_generation += 1
+            request = self._prefetch_generation
+            session_gen = self._session_generation
+            self._prefetch_active_session = key
+            worker = threading.Thread(target=_run, daemon=True, name="yantrikdb-prefetch")
+            self._prefetch_workers.add(worker)
+            self._prefetch_thread = worker
+            # Start INSIDE the critical section: a registered-but-unstarted thread is not
+            # is_alive(), so pruning would drop it and every concurrent caller would see a
+            # free slot (measured: six workers from six calls).
+            worker.start()
 
     # -- Turn sync --------------------------------------------------------
 
@@ -2419,6 +2550,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
 
         cfg = self._config
         client = self._client
+        session_gen = self._session_generation
         snapshot_sid = self._session_id or session_id
         namespace = self._namespace
 
@@ -2430,9 +2562,20 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 snapshot_sid, ""
             )
 
+        def _live() -> bool:
+            """May this worker start its next write? Checked before EVERY stage, not once."""
+            if self._shutting_down or session_gen != self._session_generation:
+                logger.debug("YantrikDB sync dropped: session generation moved (%s -> %s)",
+                             session_gen, self._session_generation)
+                return False
+            return True
+
         def _run() -> None:
+            # A transaction already inside the engine cannot be cancelled — it completes,
+            # but nothing further is started after the session moved or the provider
+            # began tearing down.
             # 1. Existing whole-message store of the user turn.
-            if cfg.sync_user_messages:
+            if cfg.sync_user_messages and _live():
                 try:
                     client.remember(
                         text,
@@ -2452,26 +2595,27 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     logger.debug("YantrikDB sync_turn failed: %s", e)
 
             # 2. v0.5 Wave B — cheap-tier extraction.
-            if cfg.extraction_enabled and cfg.extraction_tier == "cheap":
+            if cfg.extraction_enabled and cfg.extraction_tier == "cheap" and _live():
                 self._extract_and_record(
                     text, speaker="user", namespace=namespace,
-                    snapshot_sid=snapshot_sid,
+                    snapshot_sid=snapshot_sid, guard=_live,
                 )
                 if prior_assistant:
                     self._extract_and_record(
                         prior_assistant, speaker="assistant",
                         namespace=namespace, snapshot_sid=snapshot_sid,
-                        confirmed_by_user=True,
+                        confirmed_by_user=True, guard=_live,
                     )
 
             # 3. v0.7 Wave J — verbatim conversation buffer. Cheap, bounded,
             # survives Hermes compression so the exact last turns are always
             # recoverable via recent_turns / the optional surfaced block.
-            if cfg.conversation_buffer_enabled:
+            if cfg.conversation_buffer_enabled and _live():
                 self._record_conversation_turns(
                     user_content=text,
                     assistant_content=(assistant_content or "").strip(),
                     namespace=namespace,
+                    guard=_live,
                 )
 
         if self._sync_thread and self._sync_thread.is_alive():
@@ -2490,6 +2634,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
 
     def _record_conversation_turns(
         self, *, user_content: str, assistant_content: str, namespace: str,
+        guard: Callable[[], bool] | None = None,
     ) -> None:
         """Append the user + assistant turns to the engine ring buffer.
 
@@ -2504,6 +2649,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
         max_turns = self._config.conversation_buffer_max_turns
         for role, content in (("user", user_content),
                               ("assistant", assistant_content)):
+            # This loop performs one write per role: a single check before the stage
+            # does not cover the second one.
+            if guard is not None and not guard():
+                return
             if not content:
                 continue
             try:
@@ -2528,6 +2677,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
         speaker: str,
         namespace: str,
         snapshot_sid: str,
+        guard: Callable[[], bool] | None = None,
         confirmed_by_user: bool = False,
     ) -> None:
         """Run the extractor over ``text`` and write candidates."""
@@ -2543,6 +2693,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return
         cfg = self._config
         for c in candidates:
+            # One remember() per candidate: a guard before the stage cannot cover this.
+            if guard is not None and not guard():
+                return
             try:
                 meta = {
                     "session_id": snapshot_sid,
@@ -2980,10 +3133,34 @@ class YantrikDBMemoryProvider(MemoryProvider):
         return json.dumps({"rejected": resp.get("rejected", rids)})
 
     def _do_think(self, args: dict[str, Any]) -> str:
-        resp = self._require_client().think(
-            run_pattern_mining=bool(args.get("run_pattern_mining", False)),
-            consolidation_limit=args.get("consolidation_limit"),
-        )
+        if self._maintenance_shutdown:
+            return tool_error("maintenance is shutting down")
+        deadline = time.monotonic() + _MAINTENANCE_SHUTDOWN_WAIT
+        acquired = False
+        while time.monotonic() < deadline:
+            if self._maintenance_shutdown:
+                return tool_error("maintenance is stopping")
+            # 0.1 s slices: a teardown that starts during this wait must be
+            # observed promptly, and the lock is only wanted briefly.
+            if self._maintenance_lock.acquire(timeout=0.1):
+                acquired = True
+                break
+        if not acquired:
+            return tool_error(
+                "another maintenance pass is running; retry in a moment",
+            )
+        if self._maintenance_shutdown:
+            # The flag is checked before the wait, but a teardown can set it while we
+            # wait for the lock. Re-check under the lock, then refuse.
+            self._maintenance_lock.release()
+            return tool_error("maintenance is stopping")
+        try:
+            resp = self._require_client().think(
+                run_pattern_mining=bool(args.get("run_pattern_mining", False)),
+                consolidation_limit=args.get("consolidation_limit"),
+            )
+        finally:
+            self._maintenance_lock.release()
         self._record_success()
         return json.dumps({
             "consolidated": resp.get("consolidation_count", 0),
@@ -3045,6 +3222,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
     def _do_stats(self) -> str:
         resp = self._require_client().stats(namespace=self._namespace)
         self._record_success()
+        last_ok = self._last_maintenance_ok_at or None
         return json.dumps({
             "active_memories": resp.get("active_memories", 0),
             "consolidated_memories": resp.get("consolidated_memories", 0),
@@ -3054,6 +3232,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
             "operations": resp.get("operations", 0),
             "open_conflicts": resp.get("open_conflicts", 0),
             "pending_triggers": resp.get("pending_triggers", 0),
+            "maintenance": {
+                "consecutive_failures": self._maintenance_failures,
+                "last_ok_at": (
+                    time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(last_ok))
+                    if last_ok else None
+                ),
+            },
         })
 
     def _do_observability(self, args: dict[str, Any]) -> str:
@@ -3276,12 +3461,24 @@ class YantrikDBMemoryProvider(MemoryProvider):
         if action == "apply":
             result: dict[str, Any] = {"action": "apply", "namespace": namespace}
             if args.get("consolidate"):
-                try:
-                    think = client.think(run_pattern_mining=False)
-                    result["consolidated"] = think.get("consolidation_count", 0)
-                    result["conflicts_found"] = think.get("conflicts_found", 0)
-                except YantrikDBError as e:
-                    result["consolidate_error"] = str(e)
+                # A consolidation pass is a maintenance cycle: same lock, same stopping
+                # flag. Calling think() here without them is how a second pass slipped
+                # past the serialisation (review finding D1).
+                if self._maintenance_shutdown:
+                    result["consolidate_error"] = "maintenance is stopping"
+                    result["consolidated"] = 0
+                elif not self._maintenance_lock.acquire(blocking=False):
+                    result["consolidate_error"] = "another maintenance pass is running"
+                    result["consolidated"] = 0
+                else:
+                    try:
+                        think = client.think(run_pattern_mining=False)
+                        result["consolidated"] = think.get("consolidation_count", 0)
+                        result["conflicts_found"] = think.get("conflicts_found", 0)
+                    except YantrikDBError as e:
+                        result["consolidate_error"] = str(e)
+                    finally:
+                        self._maintenance_lock.release()
             forget_rids = _coerce_str_list(args.get("forget_rids"))
             if forget_rids:
                 forgotten: list[dict[str, Any]] = []
@@ -4091,17 +4288,42 @@ class YantrikDBMemoryProvider(MemoryProvider):
     def _format_auto_skill_block(self) -> str:
         """Surface skill_search hits the prefetch thread cached for this turn.
 
+        The window rule matches `prefetch()`: a block belongs to exactly one turn, and a
+        request whose window has already closed is not surfaced later (the host renders
+        this block BEFORE `prefetch()` in the same turn)."""
+        return self._format_auto_skill_block_inner()
+
+    def _format_auto_skill_block_inner(self) -> str:
+        """Surface skill_search hits the prefetch thread cached for this turn.
+
         Drain-on-read (pop) so the same hit doesn't echo across consecutive
         turns. Per Wave A semantics: a skill auto-surfaces on the turn its
         relevance was detected; subsequent turns get fresh hits or none.
         """
         if self._config is None or not self._config.auto_skill_attach:
             return ""
-        key = self._session_id or "__default__"
+        # The pending record belongs to the session that QUEUED it. The host may pass a
+        # different session id to queue_prefetch than the one given to initialize()
+        # (its API allows it, and prefetch() handles it); comparing with the provider
+        # field dropped the skill block in exactly that case.
+        key = self._prefetch_active_session or self._session_id or ""
         with self._prefetch_lock:
-            skills = self._prefetch_skills.pop(key, [])
-            if not skills and key != "__default__":
-                skills = self._prefetch_skills.pop("__default__", [])
+            entry = self._prefetch_pending
+            skills: list[dict[str, Any]]
+            entry_turn = (entry or {}).get("turn")
+            if (
+                entry is None
+                or entry.get("session") != key
+                or entry.get("request") != self._prefetch_generation
+                or (entry_turn is not None and entry_turn != self._turn_number)
+            ):
+                # Other session, superseded, or already consumed by an EARLIER turn.
+                skills = []
+            else:
+                entry["turn"] = self._turn_number
+                skills = entry.pop("skills", []) or []
+                if not entry.get("block"):
+                    self._prefetch_pending = None
         if not skills:
             return ""
         lines = ["", "## Active skill — auto-surfaced for this turn"]
@@ -4319,55 +4541,80 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return
         self._run_maintenance(reason="session-end")
 
-    def _run_maintenance(self, *, reason: str) -> None:
-        """Consolidate, then close the self-directing loop.
+    def _record_maintenance_failure(self, reason: str, error: Exception, attempts: int) -> None:
+        self._maintenance_failures += 1
+        if not self._maintenance_failure_warned:
+            self._maintenance_failure_warned = True
+            logger.warning(
+                "YantrikDB %s think failed after %d attempt(s): %s — self-maintenance "
+                "(consolidation, conflict scan, triggers) is not running. "
+                "Further failures log at DEBUG.",
+                reason, attempts, error,
+            )
+        else:
+            logger.debug("YantrikDB %s think failed: %s", reason, error)
 
-        Shared by session end and the periodic cadence so a long-running agent
-        gets exactly the same maintenance a short one does — the work should
-        not depend on how the host happens to bound sessions.
+    def _run_maintenance(self, *, reason: str) -> bool:
+        """Consolidate, then close the self-directing loop — under one lock, end to end.
+
+        Shared by session end, the periodic cadence and the explicit think tool so the
+        work never depends on how the host happens to bound sessions. The lock covers
+        the **whole** cycle (think, trigger drain, gap tasks): those steps write, and a
+        second pass entering between them would interleave writes on the same records.
         """
         if self._client is None or self._config is None:
-            return
-        if self._breaker_open():
-            return
+            return False
+        if self._breaker_open() or self._maintenance_shutdown:
+            return False
+        if not self._maintenance_lock.acquire(blocking=False):
+            logger.debug("YantrikDB maintenance skipped (%s): another pass is running", reason)
+            return False
         try:
-            stats = self._client.think(
-                run_pattern_mining=False,
-                run_personality=False,
-            )
-            logger.info(
-                "YantrikDB %s think: consolidated=%s conflicts=%s duration_ms=%s",
-                reason,
-                stats.get("consolidation_count"),
-                stats.get("conflicts_found"),
-                stats.get("duration_ms"),
-            )
-        except YantrikDBError as e:
-            if not self._maintenance_failure_warned:
-                self._maintenance_failure_warned = True
-                logger.warning(
-                    "YantrikDB %s think failed: %s — self-maintenance "
-                    "(consolidation, conflict scan, triggers) is not running. "
-                    "Further failures log at DEBUG.",
-                    reason, e,
+            stats: dict[str, Any] = {}
+            ok = True
+            try:
+                stats = self._client.think(
+                    run_pattern_mining=False,
+                    run_personality=False,
                 )
-            else:
-                logger.debug("YantrikDB %s think failed: %s", reason, e)
-            return
+                logger.info(
+                    "YantrikDB %s think: consolidated=%s conflicts=%s duration_ms=%s",
+                    reason,
+                    stats.get("consolidation_count"),
+                    stats.get("conflicts_found"),
+                    stats.get("duration_ms"),
+                )
+            except YantrikDBTransientError as transient_error:
+                # No retry. `think()` is a POST (`/v1/think`) with no idempotency key, and a
+                # timeout/503 means "maybe committed, maybe not" — the client's own HTTP
+                # layer excludes POST from its retry policy for exactly this reason. An
+                # immediate repetition could duplicate consolidation, conflicts and trigger
+                # state while looking like a clean retry. The next cadence attempt is the
+                # retry, and it is a scheduled one.
+                self._record_maintenance_failure(reason, transient_error, 1)
+                ok = False
+            except YantrikDBError as permanent:
+                # Permanent (rejected request, auth, not found): a retry cannot help and
+                # the pass may have run partially — do not repeat it by itself.
+                self._record_maintenance_failure(reason, permanent, 1)
+                ok = False
 
-        # v0.4.15+ — drain the pending-trigger queue when configured.
-        # Without this, triggers think() produces accumulate across
-        # sessions for users who don't implement a consumer loop
-        # (issue #22). Conservative: `acknowledge` not `act_on` /
-        # `dismiss`, since no action was actually taken. Fail-soft —
-        # one bad trigger doesn't block the rest.
-        if self._config.auto_acknowledge_triggers:
-            self._auto_acknowledge_pending_triggers()
-
-        # v0.8 — self-directing substrate: turn recurring knowledge gaps into
-        # durable tasks so the agent's unanswered questions become an agenda.
-        if self._config.auto_gap_tasks:
-            self._auto_gap_tasks()
+            if ok and not self._maintenance_shutdown:
+                # A teardown that began during the pass must not start NEW writes; the
+                # lock is still held, but the flag is authoritative for intent.
+                self._maintenance_failures = 0
+                # Wall-clock, because this value is surfaced outside the process.
+                self._last_maintenance_ok_at = time.time()
+                # Still inside the lock: these write, and the cycle is not done until
+                # they are. The flag is re-read between them — a teardown can land while
+                # the drain runs.
+                if self._config.auto_acknowledge_triggers and not self._maintenance_shutdown:
+                    self._auto_acknowledge_pending_triggers()
+                if self._config.auto_gap_tasks and not self._maintenance_shutdown:
+                    self._auto_gap_tasks()
+            return ok
+        finally:
+            self._maintenance_lock.release()
 
     def _auto_gap_tasks(self) -> None:
         """Convert recurring knowledge gaps into durable tasks (v0.8).
@@ -4669,6 +4916,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # Claim the slot before starting: `on_turn_start` can be re-entered
         # before a slow pass finishes, and consolidating twice concurrently
         # would have both passes fighting over the same records.
+        prev_turn = self._last_maintenance_turn
         self._last_maintenance_turn = self._turn_number
         self._last_maintenance_at = now
 
@@ -4679,9 +4927,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 # scanned gaps twice per cadence — wasted round-trips today,
                 # a double-write the moment either helper gains a
                 # non-idempotent step (2026-08-15 downstream audit).
-                self._run_maintenance(reason="periodic")
+                ok = self._run_maintenance(reason="periodic")
             except YantrikDBError as e:
+                ok = False
                 logger.debug("YantrikDB periodic maintenance failed: %s", e)
+            if not ok:
+                # Do not consume the cadence for a failed pass: give the turn slot
+                # back so a later turn may retry (throttled by the min interval).
+                self._last_maintenance_turn = prev_turn
 
         self._maintenance_thread = threading.Thread(
             target=_run, daemon=True, name="yantrikdb-maintenance",
