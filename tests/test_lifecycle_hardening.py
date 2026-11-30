@@ -309,3 +309,33 @@ def test_skill_block_follows_the_queued_session_not_the_initialize_field(make):
     p._prefetch_thread.join(10)
     block = p._format_auto_skill_block()
     assert "skill-qSkill" in block, "skill block was drained under the wrong session key"
+
+
+def test_reinitialize_after_shutdown_resumes_writes_and_maintenance(make, provider_module):
+    p, c = make()
+    p.shutdown()
+    with patch.object(provider_module, "make_backend", return_value=c):
+        p.initialize("S2", agent_workspace="ws", agent_identity="coder", platform="cli")
+    p._config.sync_user_messages = True
+    p._config.extraction_enabled = False
+    p._config.conversation_buffer_enabled = False
+    p.sync_turn("post-reinitialize message", "", session_id="S2")
+    p._sync_thread.join(5)
+    assert c.writes == ["remember"]
+    assert p._run_maintenance(reason="reinitialized") is True
+    assert c.think_calls == 1
+
+
+def test_session_switch_does_not_wait_for_prefetch(make):
+    p, c = make()
+    c.recall_gate.clear()
+    p.queue_prefetch("slow", session_id="S1")
+    assert c.recall_entered.wait(2)
+    try:
+        start = time.monotonic()
+        p.on_session_switch("S2")
+        assert time.monotonic() - start < 0.5
+    finally:
+        c.recall_gate.set()
+        p._prefetch_thread.join(5)
+    assert p.prefetch("slow", session_id="S2") == ""
