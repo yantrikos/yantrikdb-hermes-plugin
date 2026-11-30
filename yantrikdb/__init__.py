@@ -2310,7 +2310,6 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 request <= self._prefetch_closed_request
                 or request != self._prefetch_generation
                 or session_gen != self._session_generation
-                or session_key != (self._session_id or "")
             ):
                 logger.debug(
                     "YantrikDB prefetch dropped: request %s superseded "
@@ -2416,6 +2415,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
             except YantrikDBError as e:
                 self._record_failure()
                 logger.debug("YantrikDB prefetch failed: %s", e)
+            except Exception as e:  # noqa: BLE001 - never lose the memory block to a formatting bug
+                logger.debug("YantrikDB prefetch formatting failed: %s", e)
 
             # A2: skill auto-attach. Same background thread piggybacks on
             # the recall round-trip — one user turn → one bg pass that
@@ -2433,6 +2434,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     skills_out = skills
                 except (YantrikDBClientError, YantrikDBError) as e:
                     logger.debug("YantrikDB skill auto-attach failed: %s", e)
+                except Exception as e:  # noqa: BLE001 - a broken skill backend must not void the block
+                    logger.debug("YantrikDB skill auto-attach failed unexpectedly: %s", e)
 
             # One publication for one request: the memory block and the skill block
             # are always the SAME request's results, or neither is published. The
