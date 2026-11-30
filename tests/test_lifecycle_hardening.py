@@ -196,3 +196,68 @@ def test_memory_and_skills_come_from_the_same_request(make):
     assert "skill-qSame" in skills_block
     assert entry["request"] == request        # same record, same request id
     assert "memory about qSame" in p.prefetch("qSame+1", session_id="S1")
+
+
+def test_guard_is_checked_before_each_write_inside_a_stage(make):
+    """`_extract_and_record` writes once PER CANDIDATE; a stage-level check is not enough."""
+    p, c = make()
+    p._config.sync_user_messages = False
+    p._config.extraction_enabled = True
+    p._config.extraction_tier = "cheap"
+    calls = {"n": 0}
+
+    def one_candidate(text, *, speaker, namespace, snapshot_sid, guard=None, **kw):
+        # emulate the real loop: three candidates, each a write, guard before each
+        for i in range(3):
+            if guard is not None and not guard():
+                return
+            calls["n"] += 1
+            if i == 0:
+                p._shutting_down = True      # the teardown lands after the first write
+
+    p._extract_and_record = one_candidate
+    p.sync_turn("text", "answer")
+    p._sync_thread.join(10)
+    assert calls["n"] == 1, f"{calls['n']} writes after the teardown began"
+
+
+def test_worker_cap_holds_under_concurrent_queue_calls(make):
+    """Capacity check, registration and creation must be one critical section."""
+    p, c = make()
+    c.recall_gate.clear()
+    barrier = threading.Barrier(4)
+
+    def caller(i):
+        barrier.wait()
+        p.queue_prefetch(f"q{i}", session_id="S1")
+
+    threads = [threading.Thread(target=caller, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    live = {w for w in p._prefetch_workers if w.is_alive()}
+    assert len(live) <= 2, f"{len(live)} workers started despite the cap"
+    c.recall_gate.set()
+
+
+def test_no_drain_or_gap_tasks_once_a_teardown_has_begun(make, monkeypatch):
+    p, c = make()
+    p._config.auto_acknowledge_triggers = True
+    p._config.auto_gap_tasks = True
+    ran = {"ack": 0, "gaps": 0}
+    monkeypatch.setattr(p, "_auto_acknowledge_pending_triggers", lambda: ran.__setitem__("ack", ran["ack"] + 1))
+    monkeypatch.setattr(p, "_auto_gap_tasks", lambda: ran.__setitem__("gaps", ran["gaps"] + 1))
+    c.think_gate.clear()
+
+    def stop_during_pass():
+        import time as _t
+        _t.sleep(0.2)
+        p._maintenance_shutdown = True
+
+    threading.Thread(target=stop_during_pass, daemon=True).start()
+    import time as _t
+    threading.Timer(0.6, c.think_gate.set).start()
+    p._run_maintenance(reason="probe")
+    _t.sleep(0.3)
+    assert ran == {"ack": 0, "gaps": 0}, ran

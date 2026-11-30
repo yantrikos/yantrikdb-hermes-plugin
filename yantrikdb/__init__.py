@@ -42,6 +42,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -2392,29 +2393,16 @@ class YantrikDBMemoryProvider(MemoryProvider):
         if self._breaker_open():
             return
 
-        # Request identity, not a session-only key. `queue_prefetch` runs at the end
-        # of turn N and `prefetch` at the start of N+1; a worker that finishes later
-        # than that must not be served at all. Bumping the request generation here
-        # supersedes every earlier worker, and the session generation (bumped by a
-        # switch/reset/shutdown) invalidates everything from the previous session.
+        # Request identity, not a session-only key. `queue_prefetch` runs at the end of
+        # turn N and `prefetch` at the start of N+1; a worker that finishes later than
+        # that must not be served at all. Bumping the request generation supersedes every
+        # earlier worker, and the session generation (bumped by switch/reset/teardown)
+        # invalidates everything from the previous session.
         key = session_id or self._session_id or ""
-        with self._prefetch_lock:
-            # Bounded, not queued: at capacity the NEW request is skipped (and its turn
-            # simply gets no block). Queueing would put a slow recall in front of every
-            # following turn — the head-of-line blocking this design removes.
-            self._prefetch_workers = {w for w in self._prefetch_workers if w.is_alive()}
-            if len(self._prefetch_workers) >= _PREFETCH_MAX_WORKERS:
-                logger.debug(
-                    "YantrikDB prefetch skipped: %d workers still running for this provider",
-                    len(self._prefetch_workers),
-                )
-                return
-            self._prefetch_generation += 1
-            request = self._prefetch_generation
-            session_gen = self._session_generation
-            self._prefetch_active_session = key
         cfg = self._config
         client = self._client
+        request = 0
+        session_gen = 0
 
         def _run() -> None:
             # A1: recall with min-score filter + token budget cap. Existing
@@ -2488,10 +2476,24 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     except (YantrikDBClientError, YantrikDBError) as e:
                         logger.debug("YantrikDB conflicts poll failed: %s", e)
 
-        worker = threading.Thread(target=_run, daemon=True, name="yantrikdb-prefetch")
-        self._prefetch_thread = worker
+        # Reserve the slot INSIDE the lock: capacity check, registration and thread
+        # creation must not be separable, or two concurrent queue_prefetch() calls both
+        # pass the check and both start a worker.
         with self._prefetch_lock:
+            self._prefetch_workers = {w for w in self._prefetch_workers if w.is_alive()}
+            if len(self._prefetch_workers) >= _PREFETCH_MAX_WORKERS:
+                logger.debug(
+                    "YantrikDB prefetch skipped: %d worker(s) still running for this provider",
+                    len(self._prefetch_workers),
+                )
+                return
+            self._prefetch_generation += 1
+            request = self._prefetch_generation
+            session_gen = self._session_generation
+            self._prefetch_active_session = key
+            worker = threading.Thread(target=_run, daemon=True, name="yantrikdb-prefetch")
             self._prefetch_workers.add(worker)
+            self._prefetch_thread = worker
         worker.start()
 
     # -- Turn sync --------------------------------------------------------
@@ -2576,13 +2578,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
             if cfg.extraction_enabled and cfg.extraction_tier == "cheap" and _live():
                 self._extract_and_record(
                     text, speaker="user", namespace=namespace,
-                    snapshot_sid=snapshot_sid,
+                    snapshot_sid=snapshot_sid, guard=_live,
                 )
                 if prior_assistant:
                     self._extract_and_record(
                         prior_assistant, speaker="assistant",
                         namespace=namespace, snapshot_sid=snapshot_sid,
-                        confirmed_by_user=True,
+                        confirmed_by_user=True, guard=_live,
                     )
 
             # 3. v0.7 Wave J — verbatim conversation buffer. Cheap, bounded,
@@ -2593,6 +2595,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     user_content=text,
                     assistant_content=(assistant_content or "").strip(),
                     namespace=namespace,
+                    guard=_live,
                 )
 
         if self._sync_thread and self._sync_thread.is_alive():
@@ -2611,6 +2614,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
 
     def _record_conversation_turns(
         self, *, user_content: str, assistant_content: str, namespace: str,
+        guard: Callable[[], bool] | None = None,
     ) -> None:
         """Append the user + assistant turns to the engine ring buffer.
 
@@ -2625,6 +2629,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
         max_turns = self._config.conversation_buffer_max_turns
         for role, content in (("user", user_content),
                               ("assistant", assistant_content)):
+            # This loop performs one write per role: a single check before the stage
+            # does not cover the second one.
+            if guard is not None and not guard():
+                return
             if not content:
                 continue
             try:
@@ -2649,6 +2657,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
         speaker: str,
         namespace: str,
         snapshot_sid: str,
+        guard: Callable[[], bool] | None = None,
         confirmed_by_user: bool = False,
     ) -> None:
         """Run the extractor over ``text`` and write candidates."""
@@ -2664,6 +2673,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return
         cfg = self._config
         for c in candidates:
+            # One remember() per candidate: a guard before the stage cannot cover this.
+            if guard is not None and not guard():
+                return
             try:
                 meta = {
                     "session_id": snapshot_sid,
@@ -4511,9 +4523,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     stats.get("duration_ms"),
                 )
             except YantrikDBTransientError as first_error:
-                # Only transient errors are retried (network, timeout, 429, 503). The
-                # retry re-runs the SAME pass, so it stays within the lock and cannot
-                # interleave with a second one.
+                # Only transient errors are retried (network, timeout, 429, 503), and only
+                # inside this lock. The engine state after a timeout is unknown — the pass
+                # may have completed — so this rests on the same property the cadence
+                # already depends on: a maintenance pass must be repeatable, otherwise the
+                # next scheduled run would corrupt what the previous one wrote. One
+                # immediate repetition is therefore no worse than the next cadence's.
                 error: Exception | None = first_error
                 for delay in _MAINTENANCE_RETRY_DELAYS:
                     time.sleep(delay)
@@ -4535,7 +4550,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 self._record_maintenance_failure(reason, permanent, 1)
                 ok = False
 
-            if ok:
+            if ok and not self._maintenance_shutdown:
+                # A teardown that began during the pass must not start NEW writes; the
+                # lock is still held, but the flag is authoritative for intent.
                 self._maintenance_failures = 0
                 self._last_maintenance_ok_at = time.monotonic()
                 # Still inside the lock: these write, and the cycle is not done until
