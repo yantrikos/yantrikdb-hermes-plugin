@@ -296,3 +296,16 @@ def test_publish_rejects_a_stale_session_key(make):
     p._session_id = "S2"
     p._prefetch_active_session = "S2"
     assert p._publish_prefetch(1, "S1", p._session_generation, "block", []) is False
+
+
+def test_skill_block_follows_the_queued_session_not_the_initialize_field(make):
+    """Review finding C4: queue_prefetch(session_id=B) while initialize() said A."""
+    p, c = make()
+    p._config.auto_skill_attach = True
+    p._config.skills_enabled = True
+    p._turn_number = 3
+    p._session_id = "initialize-sess"
+    p.queue_prefetch("qSkill", session_id="conversation-42")
+    p._prefetch_thread.join(10)
+    block = p._format_auto_skill_block()
+    assert "skill-qSkill" in block, "skill block was drained under the wrong session key"

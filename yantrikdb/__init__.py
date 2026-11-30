@@ -4287,7 +4287,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
         """
         if self._config is None or not self._config.auto_skill_attach:
             return ""
-        key = self._session_id or ""
+        # The pending record belongs to the session that QUEUED it. The host may pass a
+        # different session id to queue_prefetch than the one given to initialize()
+        # (its API allows it, and prefetch() handles it); comparing with the provider
+        # field dropped the skill block in exactly that case.
+        key = self._prefetch_active_session or self._session_id or ""
         with self._prefetch_lock:
             entry = self._prefetch_pending
             skills: list[dict[str, Any]]
