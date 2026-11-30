@@ -152,6 +152,10 @@ def test_late_write_cannot_resurrect_a_cleared_session(provider_of):
 def test_memory_and_skill_share_one_request(provider_of):
     """The block and the skill block must come from the same request, or neither is served."""
     p, c = provider_of()
+    # The skill block is part of the same request, so this test needs the skill
+    # path enabled regardless of the ambient config.
+    p._config.auto_skill_attach = True
+    p._config.skills_enabled = True
     p.queue_prefetch("qBoth", session_id="S1")
     _wait(p)
     entry = p._prefetch_pending
