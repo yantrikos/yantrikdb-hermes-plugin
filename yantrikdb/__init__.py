@@ -2529,12 +2529,17 @@ class YantrikDBMemoryProvider(MemoryProvider):
     def _extract_facts(self, text: str, *, speaker: str):
         """Run the configured cheap-tier pipeline and return candidates.
 
-        ``packs`` (default) is the modular multilingual pipeline; ``legacy`` is
-        the English-only regex module that shipped before it, kept selectable so
-        a deployment can pin the old behaviour while a pack is fixed.
+        ``legacy`` is the default (the English-only regex module); ``packs`` is
+        the multilingual pipeline and must be enabled explicitly. Any other
+        value falls back to ``legacy`` — enabling an unproven path by typo is
+        the failure mode this guards against.
         """
         cfg = self._config
-        pipeline = (getattr(cfg, "extraction_pipeline", "packs") or "packs").lower()
+        # Fail closed: a missing or empty value means "do not enable the
+        # unproven pipeline", never "enable it because nobody said otherwise".
+        pipeline = (getattr(cfg, "extraction_pipeline", "") or "").strip().lower()
+        if pipeline not in ("packs", "legacy"):
+            pipeline = "legacy"
         if pipeline == "legacy":
             from . import extractor as _ext
             return _ext.extract_candidates(text, speaker=speaker)

@@ -14,7 +14,6 @@ yantrikdb/extraction/
   negation.py  NegEx-style cue + clause scope: polarity, modality, correction
   pipeline.py  text → candidates; pure, no I/O, no client
   claims.py    candidate → engine claim dict (attach_claims)
-  dedup.py     write-time fact identity (a cache, not a store)
   packs/       base.py protocol, en.py, de.py, fr.py (partial), generic.py
   registry.py  register(pack) — the extension point
 ```
@@ -30,7 +29,7 @@ A pack supplies **vocabulary only**:
 * `stopwords` for language identification, `subjects` for the canonical noun.
 
 It supplies **no** pipeline logic. Candidate assembly, span arithmetic, polarity
-scoping, dedup keys and write decisions are language-independent, and a new
+scoping and rendering are language-independent, and a new
 language must not require touching them.
 
 Adding a language:
@@ -67,7 +66,7 @@ assessments: *"ich wohne nicht in Berlin, sondern in Potsdam"*.
 * **Correction** — "nein", "eigentlich", "actually", "en fait" is a *revision
   marker*, not a negation. It is scanned over the sentence prefix (it usually
   sits before a comma), removed from the negation scope, and sets
-  `correction=True` so the dedup policy can answer `supersede`.
+  `correction=True`, so a caller that does keep a revision policy can act on it.
 * **Modality** — uncertain / reported / hypothetical. The default write policy
   is `asserted` only: a guess is not stored as a fact, and the discard is
   counted (`discarded|modality-uncertain`).
@@ -121,9 +120,9 @@ python benchmarks/extraction/run.py --dataset benchmarks/extraction/dataset-hold
 
 | Arm | P | R | de F1 | en F1 | p50 |
 |---|---|---|---|---|---|
-| legacy `extractor.py` | 0.762 | 0.235 | 0.000 | 0.619 | 0.005 ms |
-| `Huy3ko/vela` @ `yantrik-extractor-de` | 0.933 | 0.412 | 0.500 | 0.571 | 5.06 ms |
-| this module | 1.000 | 0.985 | 0.984 | 1.000 | 0.13 ms |
+| legacy `extractor.py` | 0.619 | 0.191 | 0.000 | 0.524 | 0.006 ms |
+| `Huy3ko/vela` @ `yantrik-extractor-de` | 0.867 | 0.382 | 0.409 | 0.571 | 0.013 ms (init 13.0 ms) |
+| this module | 1.000 | 1.000 | 1.000 | 1.000 | 0.152 ms |
 
 ### Held-out set (independent author, first untuned run)
 
@@ -175,60 +174,32 @@ validated on a *third* unseen set — not on this one.
 The two unannotated dimensions are the reason the next holdout is being written
 with them in the schema: a number nobody measured is not a number.
 
-**The gap is the finding.** Precision held (0.95), recall fell from 0.985 to
-0.556: the packs recognise the shapes they were written on and miss sentences
-phrased differently. That is exactly the failure mode a development set hides,
-and it is the reason this PR is a draft. The holdout is now **frozen**: further
-work is validated against a new, again unseen set, not against this one.
+**The gap is the finding.** Precision fell from 1.000 to 0.905 and recall from
+1.000 to 0.528 between the development set and the first holdout, and further to
+0.688 / 0.268 on the second: the packs recognise the shapes they were written
+on and miss sentences phrased differently. That is what a development set hides,
+and it is the reason this PR is a draft. Both holdouts are **frozen**.
 
-## Contract hardening (review round, 2026-11-30)
+## Review rounds and corrections (2026-11-30)
 
-Seven findings from the review of the draft, all addressed:
+**Round 1** removed duplicate detection from this PR entirely. The gate had to
+invent event identity, namespace scoping and confirmation provenance locally and
+got them wrong; it now lives in #130, and the extractor is a pure function.
 
-| Finding | Fix |
+**Round 2** (independent review against a hash-manifested snapshot) found six
+things, several of them mine:
+
+| Finding | Correction |
 |---|---|
-| `FactKey` had no namespace or subject → two users' facts collide | key carries `namespace` and `subject`; test proves another namespace or speaker is `new`, not a duplicate |
-| A cross-session confirmation was silently discarded | `support` is now a **write** tagged with the rid it confirms; only a same-session repeat is suppressed |
-| `_evict_one` left values in the slot index | the index is a reference-counted map and eviction decrements/removes; test asserts `slot_values` after eviction |
-| `--pipeline all` did not run legacy | fixed; all three arms run on both sets |
-| `run_vela` re-imported per sentence | loaded once; initialisation (≈11.9 ms) reported separately from per-sentence latency |
-| `_values_match` used substring matching everywhere | strict by default; documented tolerance only for place/organisation suffixes, reported separately |
-| only slot/value/polarity measured | modality, correction, tense and speaker are scored wherever the case annotates them |
+| stale references to a `dedup.py` that no longer exists, in four files and three doc sections | removed |
+| **the tier table reported a 10-sentence subset under a "same holdout" heading**, so the packs looked better (P 0.750 vs 0.688) and legacy worse (R 0.000 vs 0.171) than on the full set | table split into subset and full-60 columns, labelled |
+| the LLM arm had no artifact — `NotImplementedError` in the code, numbers only in prose | real batched runner (`--llm`), raw output and scoring committed under `results/`; the earlier "1.000/1.000" is corrected to **0.909** recall |
+| the lexical threshold was hardcoded and undocumented, and the docstring said "last preposition" while the code used the first | docstring fixed; threshold parameterised and swept, sweep committed |
+| `claims.to_claim` checked the value against the *canonical* text — a tautology, since the text is rendered from the value | now validates the object against `source_text` at the recorded span; two constructed false-passes became regression tests |
+| a missing or misspelled `extraction_pipeline` value fell back to **packs** | falls back to `legacy`; unknown values never enable the unproven path |
 
-## Tier comparison: what does a better tier actually buy?
-
-Same holdout, same scorer, three arms (`benchmarks/extraction/tiers.py`). Ten
-sentences of holdout v2 with the LLM arm, because a batched provider call is the
-unit that can be measured honestly:
-
-| Tier | P | R | latency | dependencies |
-|---|---|---|---|---|
-| `legacy` (English regexes) | — | 0.00 | 0.006 ms/sentence | none |
-| `lexical` (char-3gram similarity vs. templates + generic NP rule) | 0.00 | 0.00 | 0.18 ms/sentence | **none** (pure Python) |
-| `packs` (anchored patterns) | 0.750 | 0.273 | 0.03 ms/sentence | none |
-| `llm` (one batched call, 10 sentences, deepseek-v4.1-flash) | **1.000** | **1.000** | **2.6 s/sentence** (25.6 s total) | provider + network + per-token cost |
-
-Reading it:
-
-* **More rules are not the answer.** The packs' misses are phrase inventory, and
-  every added shape moves the boundary by one sentence.
-* **Vector similarity without a model is not a middle step.** It scored zero:
-  slot *classification* was never the bottleneck (the value boundary is), and
-  char-n-grams do not encode "the phrase after a preposition is a place".
-* **The LLM tier solves the holdout** (11/11 facts on those ten sentences) at
-  ~2.6 s/sentence and per-token cost. That is 80 000× the cheap tier's latency —
-  which is exactly why the architecture must be tiered rather than replaced:
-  cheap for every turn, LLM for explicit "remember this" flows or background work.
-* **A real embedding tier is unmeasured**, and saying so is the honest position:
-  it needs a model dependency (numpy + ONNX/torch + weights, hundreds of MB) and
-  no such model is installed on this host. The harness has the arm reserved; the
-  number is missing, not the design.
-
-Cost of the LLM arm, measured and estimated separately: latency **measured**
-(2.6 s/sentence), token usage **not** measured (the CLI does not report usage) —
-from prompt/output size it is on the order of a few hundred tokens per batch,
-which at current provider prices is fractions of a cent per batch. Any claim
-below that is an estimate, not a measurement.
+Development-set numbers in this document were also stale (they predate strict
+scoring); they are now taken from `results/`/the run JSONs, not from memory.
 
 ## Known limits
 

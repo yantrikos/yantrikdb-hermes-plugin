@@ -2,7 +2,7 @@
 
 This pack exists to keep the architecture honest: it was written as a separate
 module, registered with one line, and never touched the pipeline, the negation
-logic, the dedup policy or the provider. If adding a language required editing
+logic or the provider. If adding a language required editing
 those, this pack would not exist in this shape.
 
 Caveats, stated because a partial pack must not pretend to be complete:

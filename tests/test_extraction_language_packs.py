@@ -138,8 +138,24 @@ def test_claim_requires_verbatim_object(ext):
 def test_claim_rejects_object_that_is_not_in_the_text(ext):
     cand = one(ext, "Ich wohne in Berlin.")
     cand.text = "Der Nutzer wohnt woanders."
+    cand.value = "woanders"
     with pytest.raises(ValueError):
         ext.to_claim(cand)
+
+
+def test_claim_rejects_a_substring_object(ext):
+    """The canonical text contains the value by construction — the guard must
+    check the *source* span, otherwise it can never fail."""
+    cand = one(ext, "Ich wohne in Berlin.")
+    cand.value = "Nutzer"          # a substring of the canonical text
+    with pytest.raises(ValueError):
+        ext.to_claim(cand)
+
+
+def test_claim_span_points_at_the_value(ext):
+    cand = one(ext, "Ich wohne in Berlin.")
+    start, end = cand.span
+    assert cand.source_text[start:end] == cand.value == "Berlin"
 
 
 # -- advertised languages ------------------------------------------------

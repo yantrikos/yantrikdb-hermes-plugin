@@ -1,0 +1,307 @@
+{
+ "llm": {
+  "overall": {
+   "tp": 10,
+   "fp": 0,
+   "fn": 1,
+   "precision": 1.0,
+   "recall": 0.909
+  },
+  "per_language": {
+   "de": {
+    "cases": 10,
+    "negatives": 0,
+    "tp": 10,
+    "fp": 0,
+    "fn": 1,
+    "precision": 1.0,
+    "recall": 0.909,
+    "f1": 0.952,
+    "false_positives": []
+   }
+  },
+  "dimensions": {
+   "modality": {
+    "n": 10,
+    "ok": 9,
+    "acc": 0.9
+   },
+   "tense": {
+    "n": 10,
+    "ok": 7,
+    "acc": 0.7
+   },
+   "correction": {
+    "n": 10,
+    "ok": 8,
+    "acc": 0.8
+   },
+   "subject": {
+    "n": 0,
+    "ok": 0,
+    "acc": null
+   }
+  },
+  "relaxed": {
+   "tp": 10,
+   "fp": 0,
+   "note": "subset of strict TP that names also match under the documented suffix tolerance; strict is the reported number"
+  },
+  "latency_ms": {
+   "p50": 0.002,
+   "p95": 0.004,
+   "max": 0.006,
+   "sentences": 10
+  },
+  "errors": [
+   {
+    "kind": "fn",
+    "id": "de-006",
+    "slot": "location.residence",
+    "value": "Freiburg"
+   }
+  ]
+ },
+ "packs_subset": {
+  "overall": {
+   "tp": 3,
+   "fp": 1,
+   "fn": 8,
+   "precision": 0.75,
+   "recall": 0.273
+  },
+  "per_language": {
+   "de": {
+    "cases": 10,
+    "negatives": 0,
+    "tp": 3,
+    "fp": 1,
+    "fn": 8,
+    "precision": 0.75,
+    "recall": 0.273,
+    "f1": 0.4,
+    "false_positives": [
+     {
+      "id": "de-003",
+      "text": "Eigentlich arbeite ich bei Siemens, nicht bei Bosch.",
+      "slot": "work.employer",
+      "value": "Siemens",
+      "pattern": "de:employer-inverted"
+     }
+    ]
+   }
+  },
+  "dimensions": {
+   "modality": {
+    "n": 3,
+    "ok": 2,
+    "acc": 0.667
+   },
+   "tense": {
+    "n": 3,
+    "ok": 3,
+    "acc": 1.0
+   },
+   "correction": {
+    "n": 3,
+    "ok": 3,
+    "acc": 1.0
+   },
+   "subject": {
+    "n": 0,
+    "ok": 0,
+    "acc": null
+   }
+  },
+  "relaxed": {
+   "tp": 3,
+   "fp": 1,
+   "note": "subset of strict TP that names also match under the documented suffix tolerance; strict is the reported number"
+  },
+  "latency_ms": {
+   "p50": 0.062,
+   "p95": 0.237,
+   "max": 2.717,
+   "sentences": 10
+  },
+  "errors": [
+   {
+    "kind": "fn",
+    "id": "de-001",
+    "slot": "location.residence",
+    "value": "Leipzig"
+   },
+   {
+    "kind": "fp",
+    "id": "de-003",
+    "slot": "work.employer",
+    "value": "Siemens"
+   },
+   {
+    "kind": "fn",
+    "id": "de-003",
+    "slot": "work.employer",
+    "value": "Siemens"
+   },
+   {
+    "kind": "fn",
+    "id": "de-003",
+    "slot": "work.employer",
+    "value": "Bosch"
+   },
+   {
+    "kind": "fn",
+    "id": "de-004",
+    "slot": "location.origin",
+    "value": "Rostock"
+   },
+   {
+    "kind": "fn",
+    "id": "de-005",
+    "slot": "location.residence",
+    "value": "Hamburg"
+   },
+   {
+    "kind": "fn",
+    "id": "de-007",
+    "slot": "location.origin",
+    "value": "Jena"
+   },
+   {
+    "kind": "fn",
+    "id": "de-008",
+    "slot": "attribute.handedness",
+    "value": "Linkshänder"
+   },
+   {
+    "kind": "fn",
+    "id": "de-010",
+    "slot": "location.residence",
+    "value": "Wien"
+   }
+  ]
+ },
+ "legacy_subset": {
+  "overall": {
+   "tp": 0,
+   "fp": 0,
+   "fn": 11,
+   "precision": 0.0,
+   "recall": 0.0
+  },
+  "per_language": {
+   "de": {
+    "cases": 10,
+    "negatives": 0,
+    "tp": 0,
+    "fp": 0,
+    "fn": 11,
+    "precision": 0.0,
+    "recall": 0.0,
+    "f1": 0.0,
+    "false_positives": []
+   }
+  },
+  "dimensions": {
+   "modality": {
+    "n": 0,
+    "ok": 0,
+    "acc": null
+   },
+   "tense": {
+    "n": 0,
+    "ok": 0,
+    "acc": null
+   },
+   "correction": {
+    "n": 0,
+    "ok": 0,
+    "acc": null
+   },
+   "subject": {
+    "n": 0,
+    "ok": 0,
+    "acc": null
+   }
+  },
+  "relaxed": {
+   "tp": 0,
+   "fp": 0,
+   "note": "subset of strict TP that names also match under the documented suffix tolerance; strict is the reported number"
+  },
+  "latency_ms": {
+   "p50": 0.008,
+   "p95": 0.01,
+   "max": 1.707,
+   "sentences": 10
+  },
+  "errors": [
+   {
+    "kind": "fn",
+    "id": "de-001",
+    "slot": "location.residence",
+    "value": "Leipzig"
+   },
+   {
+    "kind": "fn",
+    "id": "de-002",
+    "slot": "identity.name",
+    "value": "Katrin Vogel"
+   },
+   {
+    "kind": "fn",
+    "id": "de-003",
+    "slot": "work.employer",
+    "value": "Siemens"
+   },
+   {
+    "kind": "fn",
+    "id": "de-003",
+    "slot": "work.employer",
+    "value": "Bosch"
+   },
+   {
+    "kind": "fn",
+    "id": "de-004",
+    "slot": "location.origin",
+    "value": "Rostock"
+   },
+   {
+    "kind": "fn",
+    "id": "de-005",
+    "slot": "location.residence",
+    "value": "Hamburg"
+   },
+   {
+    "kind": "fn",
+    "id": "de-006",
+    "slot": "location.residence",
+    "value": "Freiburg"
+   },
+   {
+    "kind": "fn",
+    "id": "de-007",
+    "slot": "location.origin",
+    "value": "Jena"
+   },
+   {
+    "kind": "fn",
+    "id": "de-008",
+    "slot": "attribute.handedness",
+    "value": "Linkshänder"
+   },
+   {
+    "kind": "fn",
+    "id": "de-009",
+    "slot": "work.role",
+    "value": "Krankenschwester"
+   },
+   {
+    "kind": "fn",
+    "id": "de-010",
+    "slot": "location.residence",
+    "value": "Wien"
+   }
+  ]
+ }
+}

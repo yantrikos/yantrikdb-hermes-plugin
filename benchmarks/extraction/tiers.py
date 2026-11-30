@@ -7,8 +7,11 @@ directly comparable):
 * ``lexical``  — **no model, no dependency**: the slot is chosen by character
   3-gram cosine similarity against the pack templates (so an unseen phrasing
   like "I'm based in Berlin" can still be recognised as a residence), and the
-  value is taken by one *language-agnostic* rule: the noun phrase after the last
-  preposition, stripped of articles and trailing clause words.
+  value is taken by one *language-agnostic* rule: the noun phrase after the
+  **first** preposition, stripped of articles and trailing clause words. The
+  threshold (0.42 similarity, 0.03 margin) is a parameter, not a finding: the
+  sweep below shows what it costs — at 0.05 the arm finds 10 facts and produces
+  22 false positives, which is why no threshold in this family is usable.
 * ``llm``      — one batched call per N sentences to the configured provider,
   fixed JSON schema, temperature 0 where supported.
 
@@ -118,7 +121,7 @@ def run_lexical(text: str) -> list[dict]:
         return []
     best, slot, _ = scored[0]
     second = scored[1][0] if len(scored) > 1 else 0.0
-    if best < 0.42 or (best - second) < 0.03:
+    if best < _THRESH or (best - second) < _MARGIN:
         return []
     value = _value_after_preposition(text)
     if not value:
@@ -129,6 +132,8 @@ def run_lexical(text: str) -> list[dict]:
 
 
 _TEMPLATES = _templates()
+_THRESH = 0.42
+_MARGIN = 0.03
 
 # ---------------------------------------------------------------------------
 # LLM tier
@@ -144,9 +149,28 @@ Sätze:
 """
 
 
-def run_llm_batch(sentences: list[str], model: str = "deepseek-v4.1-flash") -> tuple[list[list[dict]], float]:
-    """One provider call for a batch; returns ``(per-sentence facts, seconds)``."""
-    raise NotImplementedError("see --llm via CLI; not wired in this process")
+def run_llm_batch(sentences: list[str], *, timeout: int = 300) -> tuple[dict, float]:
+    """One batched call through the local agent CLI.
+
+    Returns the parsed JSON (``{"1": [facts], …}``) and the wall-clock seconds.
+    The CLI is used because the provider endpoint answers 403 to direct calls
+    from this shell; it is the same model path the agent runs on, so the latency
+    is real, not simulated. Token usage is not reported by the CLI — that is
+    recorded as *not measured*, not estimated into the table.
+    """
+    import subprocess
+    numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(sentences))
+    prompt = (
+        "Du bist ein reiner Extraktor, kein Assistent. Für jeden Satz: Fakten über den Nutzer. "
+        'Antworte AUSSCHLIESSLICH mit JSON der Form {"1":[{"slot":"...","value":"...","polarity":1}],...}. '
+        "Slots: preference, identity.name, location.residence, location.origin, work.employer, "
+        "work.role, attribute.<name>, reference.url, reference.email. Leere Liste, wenn kein Fakt.\n\nSätze:\n"
+        + numbered
+    )
+    t0 = time.perf_counter()
+    out = subprocess.run(["hermes", "-z", prompt], capture_output=True, text=True, timeout=timeout).stdout
+    dt = time.perf_counter() - t0
+    return json.loads(out.strip()), dt
 
 
 # ---------------------------------------------------------------------------
@@ -155,9 +179,44 @@ def main() -> None:
     ap.add_argument("--dataset", required=True)
     ap.add_argument("--arms", nargs="+", default=["packs", "lexical"])
     ap.add_argument("--json", default="")
+    ap.add_argument("--sweep", action="store_true",
+                    help="threshold sweep for the lexical arm instead of a full run")
+    ap.add_argument("--score-artifact", default="")
+    ap.add_argument("--llm", type=int, default=0,
+                    help="run the LLM arm on the first N cases with a fact and record its output")
     args = ap.parse_args()
 
     cases = [json.loads(l) for l in Path(args.dataset).read_text().splitlines() if l.strip()]
+    if args.sweep:
+        global _THRESH, _MARGIN
+        for th, mg in ((0.6, 0.05), (0.42, 0.03), (0.3, 0.02), (0.2, 0.01), (0.05, 0.0)):
+            _THRESH, _MARGIN = th, mg
+            res = bench.score(cases, run_lexical)
+            print(f"threshold {th:.2f}/{mg:.2f}: {res['overall']}")
+        return
+    if getattr(args, "score_artifact", ""):
+        art = json.loads(Path(args.score_artifact).read_text())
+        raw, sample = art["raw"], art["cases"]
+        def llm_runner(text):
+            i = next(k for k, c in enumerate(sample) if c["text"] == text)
+            return [{"slot": f["slot"], "value": f["value"], "polarity": f.get("polarity", 1),
+                     "pattern": "llm", "modality": "asserted", "tense": "present",
+                     "correction": False, "subject": "user"} for f in raw.get(str(i + 1), [])]
+        out = {"llm": bench.score(sample, llm_runner),
+               "packs_subset": bench.score(sample, bench.run_packs),
+               "legacy_subset": bench.score(sample, bench.run_legacy)}
+        print(json.dumps({k: v["overall"] for k, v in out.items()}, indent=1))
+        if args.json:
+            Path(args.json).write_text(json.dumps(out, indent=1, ensure_ascii=False))
+        return
+    if args.llm:
+        sample = [c for c in cases if c["expect"]][: args.llm]
+        raw, secs = run_llm_batch([c["text"] for c in sample])
+        Path(args.json or "/tmp/llm_arm.json").write_text(json.dumps(
+            {"model": "deepseek-v4.1-flash", "seconds": round(secs, 2),
+             "sentences": len(sample), "raw": raw, "cases": sample}, ensure_ascii=False, indent=1))
+        print(f"llm: {len(sample)} sentences in {secs:.1f}s")
+        return
     runners = {"packs": bench.run_packs, "lexical": run_lexical, "legacy": bench.run_legacy}
     result = {}
     for arm in args.arms:

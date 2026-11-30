@@ -107,11 +107,14 @@ def extract(
                 tense=assessment.tense,
                 language=pack.iso,
                 pattern=match.pattern,
-                span=(offset + match.span[0], offset + match.span[1]),
+                # Relative to ``source_text`` (the sentence), so the claim guard
+                # can re-read the exact characters. The turn-level offset is
+                # kept separately.
+                span=match.span,
                 source_text=sentence,
                 domain=match.domain,
                 confidence=confidence,
                 correction=assessment.correction,
-                metadata={"value_kind": match.value_kind},
+                metadata={"value_kind": match.value_kind, "text_offset": offset},
             ))
     return candidates

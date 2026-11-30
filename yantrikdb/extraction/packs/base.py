@@ -2,12 +2,14 @@
 
 A pack owns **vocabulary**: which phrases assert which slot, and which words
 mark a negation, a doubt, a report or a correction. It owns no pipeline logic —
-candidate assembly, dedup keys, and write decisions are language-independent and
-live in :mod:`yantrikdb.extraction.pipeline` / :mod:`.dedup`.
+candidate assembly and rendering are language-independent and live in
+:mod:`yantrikdb.extraction.pipeline`. The extractor keeps no state and decides
+nothing about storage: duplicate detection is a separate contract, not part of
+these packs.
 
 That split is the whole point of the module. Adding a language means adding one
 file that returns :class:`SlotPattern` objects and a few cue tuples; it must not
-require touching the pipeline, the dedup policy or the provider.
+require touching the pipeline or the provider.
 
 Prior art this follows deliberately (see ``docs/extraction-language-packs.md``):
 Duckling's *dimension × locale* split (a dimension exists once, locales fill it
@@ -50,11 +52,18 @@ class SlotPattern:
                 value = _strip_article(value)
             if not _plausible(value, self.value_stoplist):
                 continue
+            # The span must address exactly the cleaned value in the source
+            # sentence: stripping punctuation or a leading article otherwise
+            # leaves the span one or two characters wider than the value, and a
+            # claim built from it would not be verifiable.
+            raw_start = m.start(self.group)
+            shift = raw.find(value) if value in raw else 0
+            span = (raw_start + shift, raw_start + shift + len(value))
             out.append(SlotMatch(
                 slot=self.slot,
                 relation=self.relation,
                 value=value,
-                span=m.span(self.group),
+                span=span,
                 pattern=f"{iso}:{self.name}",
                 domain=self.domain,
                 value_kind=self.value_kind,

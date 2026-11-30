@@ -12,7 +12,7 @@ The model separates three things that the single-regex extractor conflated:
 
 A language pack only produces :class:`SlotMatch` values. Everything that has to
 behave identically across languages (candidate assembly, negation scoping,
-canonical text, dedup keys) lives here, outside the packs.
+canonical text) lives here, outside the packs.
 
 Nothing in this module imports a model or a network client: the cheap tier must
 stay dependency-free and sub-millisecond.
@@ -27,10 +27,10 @@ from typing import Any
 # ---------------------------------------------------------------------------
 # Slots are the language-independent identity of a fact. Two sentences in two
 # languages that assert the same thing produce the same slot and (when the value
-# is a proper name or a number) the same value — which is what makes the dedup
-# key cross-lingual for names, and explicitly *not* cross-lingual for translated
-# common nouns (documented limit: "Munich" vs "München" are two values until a
-# gazetteer or an embedding decides otherwise).
+# is a proper name or a number) the same value — which is what a cross-lingual
+# comparison can rely on for names, and explicitly *not* for translated common
+# nouns ("Munich" vs "München" stay two values until a gazetteer or an embedding
+# decides otherwise).
 
 SLOT_PREFERENCE = "preference"
 SLOT_NAME = "identity.name"

@@ -1,0 +1,264 @@
+{
+ "model": "deepseek-v4.1-flash",
+ "seconds": 18.1,
+ "sentences": 10,
+ "raw": {
+  "1": [
+   {
+    "slot": "location.residence",
+    "value": "Leipzig",
+    "polarity": 1
+   }
+  ],
+  "2": [
+   {
+    "slot": "identity.name",
+    "value": "Katrin Vogel",
+    "polarity": 1
+   }
+  ],
+  "3": [
+   {
+    "slot": "work.employer",
+    "value": "Siemens",
+    "polarity": 1
+   },
+   {
+    "slot": "work.employer",
+    "value": "Bosch",
+    "polarity": -1
+   }
+  ],
+  "4": [
+   {
+    "slot": "location.origin",
+    "value": "Rostock",
+    "polarity": 1
+   }
+  ],
+  "5": [
+   {
+    "slot": "location.residence",
+    "value": "Hamburg",
+    "polarity": 1
+   }
+  ],
+  "6": [],
+  "7": [
+   {
+    "slot": "location.origin",
+    "value": "Jena",
+    "polarity": 1
+   }
+  ],
+  "8": [
+   {
+    "slot": "attribute.handedness",
+    "value": "Linkshänder",
+    "polarity": 1
+   }
+  ],
+  "9": [
+   {
+    "slot": "work.role",
+    "value": "Krankenschwester",
+    "polarity": 1
+   }
+  ],
+  "10": [
+   {
+    "slot": "location.residence",
+    "value": "Wien",
+    "polarity": 1
+   }
+  ]
+ },
+ "cases": [
+  {
+   "id": "de-001",
+   "lang": "de",
+   "text": "Ich wohne seit drei Jahren in Leipzig.",
+   "expect": [
+    {
+     "slot": "location.residence",
+     "value": "Leipzig",
+     "polarity": 1,
+     "modality": "asserted"
+    }
+   ],
+   "negative": false,
+   "correction": false,
+   "tense": "present",
+   "speaker": "user",
+   "note": ""
+  },
+  {
+   "id": "de-002",
+   "lang": "de",
+   "text": "Mein Name ist Katrin Vogel.",
+   "expect": [
+    {
+     "slot": "identity.name",
+     "value": "Katrin Vogel",
+     "polarity": 1,
+     "modality": "asserted"
+    }
+   ],
+   "negative": false,
+   "correction": false,
+   "tense": "present",
+   "speaker": "user",
+   "note": ""
+  },
+  {
+   "id": "de-003",
+   "lang": "de",
+   "text": "Eigentlich arbeite ich bei Siemens, nicht bei Bosch.",
+   "expect": [
+    {
+     "slot": "work.employer",
+     "value": "Siemens",
+     "polarity": 1,
+     "modality": "asserted"
+    },
+    {
+     "slot": "work.employer",
+     "value": "Bosch",
+     "polarity": -1,
+     "modality": "asserted"
+    }
+   ],
+   "negative": false,
+   "correction": true,
+   "tense": "present",
+   "speaker": "user",
+   "note": ""
+  },
+  {
+   "id": "de-004",
+   "lang": "de",
+   "text": "Ich stamme ursprünglich aus Rostock.",
+   "expect": [
+    {
+     "slot": "location.origin",
+     "value": "Rostock",
+     "polarity": 1,
+     "modality": "asserted"
+    }
+   ],
+   "negative": false,
+   "correction": false,
+   "tense": "present",
+   "speaker": "user",
+   "note": ""
+  },
+  {
+   "id": "de-005",
+   "lang": "de",
+   "text": "Früher habe ich in Hamburg gelebt.",
+   "expect": [
+    {
+     "slot": "location.residence",
+     "value": "Hamburg",
+     "polarity": 1,
+     "modality": "asserted"
+    }
+   ],
+   "negative": false,
+   "correction": false,
+   "tense": "past",
+   "speaker": "user",
+   "note": ""
+  },
+  {
+   "id": "de-006",
+   "lang": "de",
+   "text": "Ich glaube, ich wohne in Freiburg.",
+   "expect": [
+    {
+     "slot": "location.residence",
+     "value": "Freiburg",
+     "polarity": 1,
+     "modality": "uncertain"
+    }
+   ],
+   "negative": false,
+   "correction": false,
+   "tense": "present",
+   "speaker": "user",
+   "note": ""
+  },
+  {
+   "id": "de-007",
+   "lang": "de",
+   "text": "Meine Mutter hat mir erzählt, dass ich in Jena geboren wurde.",
+   "expect": [
+    {
+     "slot": "location.origin",
+     "value": "Jena",
+     "polarity": 1,
+     "modality": "reported"
+    }
+   ],
+   "negative": false,
+   "correction": false,
+   "tense": "past",
+   "speaker": "user",
+   "note": ""
+  },
+  {
+   "id": "de-008",
+   "lang": "de",
+   "text": "Ich bin Linkshänder.",
+   "expect": [
+    {
+     "slot": "attribute.handedness",
+     "value": "Linkshänder",
+     "polarity": 1,
+     "modality": "asserted"
+    }
+   ],
+   "negative": false,
+   "correction": false,
+   "tense": "present",
+   "speaker": "user",
+   "note": ""
+  },
+  {
+   "id": "de-009",
+   "lang": "de",
+   "text": "Ich arbeite als Krankenschwester.",
+   "expect": [
+    {
+     "slot": "work.role",
+     "value": "Krankenschwester",
+     "polarity": 1,
+     "modality": "asserted"
+    }
+   ],
+   "negative": false,
+   "correction": false,
+   "tense": "present",
+   "speaker": "user",
+   "note": ""
+  },
+  {
+   "id": "de-010",
+   "lang": "de",
+   "text": "Nächsten Monat ziehe ich nach Wien.",
+   "expect": [
+    {
+     "slot": "location.residence",
+     "value": "Wien",
+     "polarity": 1,
+     "modality": "asserted"
+    }
+   ],
+   "negative": false,
+   "correction": false,
+   "tense": "future",
+   "speaker": "user",
+   "note": ""
+  }
+ ]
+}
