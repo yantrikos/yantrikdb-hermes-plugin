@@ -4187,6 +4187,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
         key = self._session_id or ""
         with self._prefetch_lock:
             entry = self._prefetch_pending
+            skills: list[dict[str, Any]]
             if entry is None or entry.get("session") != key or entry.get("request") != self._prefetch_generation:
                 skills = []
             else:
@@ -4410,7 +4411,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return
         self._run_maintenance(reason="session-end")
 
-    def _run_maintenance(self, *, reason: str) -> None:
+    def _run_maintenance(self, *, reason: str) -> bool:
         """Consolidate, then close the self-directing loop.
 
         Shared by session end and the periodic cadence so a long-running agent
@@ -4427,6 +4428,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
             # exists to prevent.
             logger.debug("YantrikDB maintenance skipped (%s): another pass is running", reason)
             return False
+        stats: dict[str, Any] = {}
         try:
             stats = self._client.think(
                 run_pattern_mining=False,
@@ -4486,6 +4488,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # durable tasks so the agent's unanswered questions become an agenda.
         if self._config.auto_gap_tasks:
             self._auto_gap_tasks()
+        return True
 
     def _auto_gap_tasks(self) -> None:
         """Convert recurring knowledge gaps into durable tasks (v0.8).
