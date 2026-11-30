@@ -1575,6 +1575,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # A worker publishing after that point is late by definition, even if no
         # newer queue has happened yet.
         self._prefetch_closed_request = 0
+        self._prefetch_active_session = ""
         self._session_generation = 0
         self._prefetch_pending: dict[str, Any] | None = None
         self._shutting_down = False
@@ -2334,6 +2335,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # so an unfinished block simply does not exist yet and this turn gets "".
         key = session_id or self._session_id or ""
         with self._prefetch_lock:
+            if key != self._prefetch_active_session:
+                # Nothing was queued for this key (or the caller asks for another
+                # session): do not close the window that belongs to someone else.
+                return ""
             # Serving attempt closes the current request window: whoever is still
             # running for it is late and will be dropped at publication.
             self._prefetch_closed_request = self._prefetch_generation
@@ -2379,6 +2384,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
             self._prefetch_generation += 1
             request = self._prefetch_generation
             session_gen = self._session_generation
+            self._prefetch_active_session = key
         cfg = self._config
         client = self._client
 
