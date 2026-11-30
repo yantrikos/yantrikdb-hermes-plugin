@@ -2549,12 +2549,31 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 self._client.record_turn(
                     role, content, namespace=namespace, max_turns=max_turns,
                 )
-            except (AttributeError, YantrikDBServerError):
+            except AttributeError:
+                # The engine has no record_turn at all: that will not change during this
+                # process, so stop trying.
                 self._conversation_buffer_unavailable = True
                 logger.info(
                     "YantrikDB conversation buffer unavailable "
                     "(needs yantrikdb>=0.9.0 / server endpoint) — disabling.",
                 )
+                return
+            except YantrikDBClientError as e:
+                if "404" in str(e):
+                    # Endpoint missing on this server: same as a missing method.
+                    self._conversation_buffer_unavailable = True
+                    logger.info(
+                        "YantrikDB conversation buffer unavailable "
+                        "(server has no conversation endpoint) — disabling.",
+                    )
+                    return
+                logger.debug("YantrikDB record_turn rejected: %s", e)
+                return
+            except (YantrikDBServerError, YantrikDBTransientError) as e:
+                # A 5xx or a transient failure is NOT a missing capability. The previous
+                # code latched the buffer off for the whole process after a single such
+                # error, so one bad minute silenced the buffer until the next restart.
+                logger.debug("YantrikDB record_turn failed, will retry next turn: %s", e)
                 return
             except YantrikDBError as e:
                 logger.debug("YantrikDB record_turn failed: %s", e)
