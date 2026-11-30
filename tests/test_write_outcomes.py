@@ -168,3 +168,50 @@ def test_stats_exposes_the_counters(provider_module):
     payload = json.loads(p._do_stats())
     assert payload["write_outcomes"].get("sync.user|persisted") == 1
     assert payload["active_memories"] == 1
+
+
+def test_delegation_write_is_counted(provider_module):
+    p = _provider(provider_module, Client())
+    p._config.capture_delegations = True
+    p.on_delegation("investigate X", "X works like this", child_session_id="child-1")
+    import time as _t
+    for _ in range(50):
+        if any(k.startswith("delegation|") for k in _outcomes(p)):
+            break
+        _t.sleep(0.01)
+    out = _outcomes(p)
+    assert out.get("delegation|started") == 1
+    assert out.get("delegation|persisted") == 1
+
+
+def test_delegation_discard_reasons(provider_module):
+    p = _provider(provider_module, Client())
+    p._config.capture_delegations = False
+    p.on_delegation("task", "result")
+    assert _outcomes(p).get("delegation|discarded|disabled") == 1
+
+
+def test_keyed_write_reports_reuse(provider_module):
+    """A keyed write that returns the existing row is 'persisted|reused-conflict'."""
+    class Keyed(Client):
+        def remember(self, text, **kw):
+            self.writes.append(("remember", kw.get("metadata", {})))
+            return {"rid": "r", "idempotency_conflict": True}
+
+    p = _provider(provider_module, Keyed())
+    _sync(p)
+    assert _outcomes(p).get("sync.user|persisted|reused-conflict") == 1
+
+
+def test_delegation_uid_is_stored_when_the_host_provides_one(provider_module):
+    client = Client()
+    p = _provider(provider_module, client)
+    p._config.capture_delegations = True
+    p.on_delegation("task", "result", child_session_id="c1", child_message_uid="uid-child")
+    import time as _t
+    for _ in range(50):
+        if any(c[0] == "remember" for c in client.writes):
+            break
+        _t.sleep(0.01)
+    meta = [c for c in client.writes if c[0] == "remember"][-1][1]
+    assert meta.get("child_message_uid") == "uid-child"

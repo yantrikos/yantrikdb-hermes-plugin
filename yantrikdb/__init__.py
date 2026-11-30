@@ -2501,7 +2501,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
             if cfg.sync_user_messages:
                 self._note_write("sync.user", "started")
                 try:
-                    client.remember(
+                    resp = client.remember(
                         text,
                         namespace=namespace,
                         importance=_estimate_importance(text),
@@ -2513,7 +2513,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         },
                     )
                     self._record_success()
-                    self._note_write("sync.user", "persisted")
+                    self._note_write_result("sync.user", resp)
                 except YantrikDBClientError as e:
                     self._note_write("sync.user", "failed", f"http{getattr(e, 'status', '4xx')}")
                     logger.debug("YantrikDB sync_turn rejected: %s", e)
@@ -4881,13 +4881,16 @@ class YantrikDBMemoryProvider(MemoryProvider):
         Fail-soft and breaker-aware, like the other write hooks.
         """
         if self._cron_skipped:
+            self._note_write("delegation", "discarded", "cron-context")
             return
         if not self._config or not self._config.capture_delegations:
+            self._note_write("delegation", "discarded", "disabled")
             return
 
         task = (task or "").strip()
         result = (result or "").strip()
         if not task or not result:
+            self._note_write("delegation", "discarded", "empty")
             return
 
         if self._client is None:
@@ -4896,6 +4899,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
             self._warn_write_dropped()
             return
         if self._breaker_open():
+            self._note_write("delegation", "discarded", "breaker-open")
             return
 
         cap = self._config.delegation_max_len
@@ -4906,16 +4910,19 @@ class YantrikDBMemoryProvider(MemoryProvider):
         client = self._client
         namespace = self._namespace
         session_id = self._session_id
+        child_uid = kwargs.get("child_message_uid")
         metadata = {
             "source": "hermes_delegation",
             "session_id": session_id,
             "child_session_id": child_session_id,
+            **({"child_message_uid": child_uid} if isinstance(child_uid, str) and child_uid else {}),
             **self._write_scope_metadata(),
         }
 
         def _run() -> None:
+            self._note_write("delegation", "started")
             try:
-                client.remember(
+                resp = client.remember(
                     text,
                     namespace=namespace,
                     importance=0.65,
@@ -4924,7 +4931,16 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     metadata=metadata,
                 )
                 self._record_success()
+                self._note_write_result("delegation", resp)
+            except YantrikDBClientError as e:
+                self._note_write("delegation", "failed", f"http{getattr(e, 'status', '4xx')}")
+                logger.debug("YantrikDB on_delegation rejected: %s", e)
+            except (YantrikDBServerError, YantrikDBTransientError) as e:
+                self._note_write("delegation", "unknown", "server")
+                self._record_failure()
+                logger.debug("YantrikDB on_delegation outcome unknown: %s", e)
             except YantrikDBError as e:
+                self._note_write("delegation", "unknown", "error")
                 self._record_failure()
                 logger.debug("YantrikDB on_delegation failed: %s", e)
 
@@ -5002,6 +5018,22 @@ class YantrikDBMemoryProvider(MemoryProvider):
             )
 
     # -- Circuit breaker --------------------------------------------------
+
+    def _note_write_result(self, path: str, resp: Any) -> None:
+        """Classify a successful write by its flags, not just as "persisted".
+
+        A keyed write can return the existing row (`idempotency_conflict`, or
+        `idempotent` without saying whether the row is new). Three states, because
+        "stored" and "reused" are different facts for a later reader.
+        """
+        if isinstance(resp, dict):
+            if resp.get("idempotency_conflict"):
+                self._note_write(path, "persisted", "reused-conflict")
+                return
+            if resp.get("idempotent"):
+                self._note_write(path, "persisted", "keyed-reuse-unknown")
+                return
+        self._note_write(path, "persisted")
 
     def _note_write(self, path: str, state: str, reason: str = "") -> None:
         """Count one write outcome: started | persisted | discarded | failed | unknown.
