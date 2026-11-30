@@ -1562,6 +1562,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._breaker_open_until: float = 0.0
         self._breaker_lock = threading.Lock()
 
+        # v0.5.1 — process-local fact ledger for the extraction write path.
+        # It answers "have I already written this slot+value?" so a repeated
+        # fact is a confirmation, not a second memory. In-memory by design;
+        # see yantrikdb/extraction/dedup.py for what it does *not* guarantee.
+        self._fact_ledger = None          # imported lazily on first use
+        self._extraction_skips: dict[str, int] = {}
+
         # v0.4.17+ — path to the cross-session "recently defined skills"
         # record. Set in initialize() once hermes_home is resolved. None
         # while uninitialized (e.g. cron-skipped) or in test contexts that
@@ -2521,6 +2528,41 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 logger.debug("YantrikDB record_turn failed: %s", e)
                 return
 
+    def _extract_facts(self, text: str, *, speaker: str):
+        """Run the configured cheap-tier pipeline and return candidates.
+
+        ``packs`` (default) is the modular multilingual pipeline; ``legacy`` is
+        the English-only regex module that shipped before it, kept selectable so
+        a deployment can pin the old behaviour while a pack is fixed.
+        """
+        cfg = self._config
+        pipeline = (getattr(cfg, "extraction_pipeline", "packs") or "packs").lower()
+        if pipeline == "legacy":
+            from . import extractor as _ext
+            return _ext.extract_candidates(text, speaker=speaker)
+        from .extraction import extract as _extract
+        return _extract(
+            text,
+            speaker=speaker,
+            languages=getattr(cfg, "extraction_languages", "auto"),
+            confidence=cfg.extraction_certainty,
+        )
+
+    def _extraction_note(self, state: str, reason: str = "") -> None:
+        """Count an extraction outcome, with or without the write-outcome layer.
+
+        The counter map from the write-path work is not part of this branch; when
+        it is present (``_note_write``), extraction outcomes join it. Otherwise
+        the decision is counted locally and surfaced through ``stats`` — a
+        skipped write must never be silent, that is the whole lesson of §10.
+        """
+        note = getattr(self, "_note_write", None)
+        if callable(note):
+            note("sync.extract", state, reason)
+            return
+        key = state + (f"|{reason}" if reason else "")
+        self._extraction_skips[key] = self._extraction_skips.get(key, 0) + 1
+
     def _extract_and_record(
         self,
         text: str,
@@ -2530,19 +2572,55 @@ class YantrikDBMemoryProvider(MemoryProvider):
         snapshot_sid: str,
         confirmed_by_user: bool = False,
     ) -> None:
-        """Run the extractor over ``text`` and write candidates."""
+        """Run the extractor over ``text`` and write candidates.
+
+        Three gates between a candidate and a write, each countable:
+
+        * **modality** — an uncertain or reported claim is not a fact; under the
+          default ``asserted`` setting it is discarded with that reason;
+        * **duplicate** — a fact already in the process ledger is not written
+          again: the same session is ``discarded(repeat)``, another session is
+          ``discarded(confirm)`` (an independent confirmation, not a duplicate);
+        * **supersede** — a corrected value for a known slot is written and
+          tagged, never merged away.
+        """
         if self._client is None or self._config is None:
             return
-        from . import extractor as _ext
+        cfg = self._config
         try:
-            candidates = _ext.extract_candidates(text, speaker=speaker)
+            candidates = self._extract_facts(text, speaker=speaker)
         except Exception as e:
             logger.debug("YantrikDB extraction failed: %s", e)
             return
         if not candidates:
             return
-        cfg = self._config
+        write_modality = getattr(cfg, "extraction_write_modality", "asserted")
+        dedup_mode = (getattr(cfg, "extraction_dedup", "off") or "off").lower()
         for c in candidates:
+            slot = getattr(c, "slot", "") or ""
+            value = getattr(c, "value", "") or ""
+            modality = getattr(c, "modality", "asserted")
+            if write_modality == "asserted" and modality != "asserted":
+                self._extraction_note("discarded", f"modality-{modality}")
+                continue
+            key = None
+            if dedup_mode == "structural" and slot and value:
+                from .extraction.dedup import ConfirmationCache, FactKey
+                if self._fact_ledger is None:
+                    self._fact_ledger = ConfirmationCache()
+                key = FactKey.of(
+                    slot=slot, value=value, polarity=getattr(c, "polarity", 1),
+                )
+                decision = self._fact_ledger.decide(
+                    key, session_id=snapshot_sid,
+                    correction=bool(getattr(c, "correction", False)),
+                )
+                if decision in ("confirm", "repeat"):
+                    self._extraction_note("discarded", decision)
+                    self._fact_ledger.remember(key, rid=None, session_id=snapshot_sid)
+                    continue
+                if decision == "supersede":
+                    c.metadata["supersedes_slot"] = slot
             try:
                 meta = {
                     "session_id": snapshot_sid,
@@ -2551,15 +2629,23 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     "extractor": c.pattern,
                     "certainty": cfg.extraction_certainty,
                     "confirmed_by_user": confirmed_by_user,
-                    **c.metadata,
-                    **self._write_scope_metadata(),
                 }
-                self._client.remember(
+                # Structured provenance travels with the row: the verbatim
+                # sentence, its language, the slot and the polarity. Without it a
+                # later reader cannot tell a translation from an original.
+                if hasattr(c, "as_metadata"):
+                    meta.update(c.as_metadata())
+                meta.update(c.metadata)
+                meta.update(self._write_scope_metadata())
+                resp = self._client.remember(
                     c.text,
                     namespace=namespace,
                     importance=cfg.extraction_certainty,
                     metadata=meta,
                 )
+                if key is not None:
+                    rid = resp.get("rid") if isinstance(resp, dict) else None
+                    self._fact_ledger.remember(key, rid=rid, session_id=snapshot_sid)
             except YantrikDBClientError as e:
                 logger.debug(
                     "YantrikDB extraction candidate rejected (%s): %s",
@@ -3045,7 +3131,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
     def _do_stats(self) -> str:
         resp = self._require_client().stats(namespace=self._namespace)
         self._record_success()
-        return json.dumps({
+        payload = {
             "active_memories": resp.get("active_memories", 0),
             "consolidated_memories": resp.get("consolidated_memories", 0),
             "tombstoned_memories": resp.get("tombstoned_memories", 0),
@@ -3054,7 +3140,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
             "operations": resp.get("operations", 0),
             "open_conflicts": resp.get("open_conflicts", 0),
             "pending_triggers": resp.get("pending_triggers", 0),
-        })
+        }
+        # Extraction decisions are otherwise invisible: a candidate that was
+        # never written leaves no trace in the store. Counted per reason so
+        # "the extractor does nothing" and "every candidate was a duplicate
+        # or a guess" are different readings.
+        if self._extraction_skips:
+            payload["extraction_skips"] = dict(sorted(self._extraction_skips.items()))
+        return json.dumps(payload)
 
     def _do_observability(self, args: dict[str, Any]) -> str:
         """v0.5 Wave C2 — one-call substrate health snapshot.

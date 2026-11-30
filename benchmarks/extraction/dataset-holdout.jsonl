@@ -1,0 +1,60 @@
+{"id": "de-001", "lang": "de", "text": "Ich wohne in Leipzig.", "expect": [{"slot": "location.residence", "value": "Leipzig", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-002", "lang": "de", "text": "Mein Name ist Katharina Vogel.", "expect": [{"slot": "identity.name", "value": "Katharina Vogel", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-003", "lang": "de", "text": "Ich arbeite bei Bosch.", "expect": [{"slot": "work.employer", "value": "Bosch", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-004", "lang": "de", "text": "Ich bin Softwareentwicklerin.", "expect": [{"slot": "work.role", "value": "Softwareentwicklerin", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-005", "lang": "de", "text": "Ich komme aus Rostock.", "expect": [{"slot": "location.origin", "value": "Rostock", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-006", "lang": "de", "text": "Ich mag schwarzen Tee.", "expect": [{"slot": "preference", "value": "schwarzen Tee", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-007", "lang": "de", "text": "Ich habe braune Augen.", "expect": [{"slot": "attribute.eye_color", "value": "braune Augen", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-008", "lang": "de", "text": "Ich wohne nicht in Berlin.", "expect": [{"slot": "location.residence", "value": "Berlin", "polarity": -1}], "negative": false, "note": ""}
+{"id": "de-009", "lang": "de", "text": "Ich bin angeblich in Frankfurt geboren.", "expect": [{"slot": "location.origin", "value": "Frankfurt", "polarity": 1}], "negative": false, "note": "Unsicherheit: 'angeblich' — als Behauptung mit Normalpolarität gewertet."}
+{"id": "de-010", "lang": "de", "text": "Nein, ich wohne inzwischen in Dresden.", "expect": [{"slot": "location.residence", "value": "Dresden", "polarity": 1}], "negative": false, "note": "Korrektur: ersetzt eine frühere Wohnortangabe."}
+{"id": "de-011", "lang": "de", "text": "Meine E-Mail-Adresse ist lena.schmidt@web.de.", "expect": [{"slot": "reference.email", "value": "lena.schmidt@web.de", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-012", "lang": "de", "text": "Meine Website ist https://lenasblog.de.", "expect": [{"slot": "reference.url", "value": "https://lenasblog.de", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-013", "lang": "de", "text": "Ich bin 34 Jahre alt.", "expect": [{"slot": "attribute.age", "value": "34", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-014", "lang": "de", "text": "Ich habe keine Katzen.", "expect": [{"slot": "attribute.pet", "value": "Katzen", "polarity": -1}], "negative": false, "note": ""}
+{"id": "de-015", "lang": "de", "text": "Meine Schwester arbeitet bei Siemens.", "expect": [], "negative": true, "note": ""}
+{"id": "de-016", "lang": "de", "text": "Ich bin letztes Jahr nach Hamburg gefahren.", "expect": [], "negative": true, "note": ""}
+{"id": "de-017", "lang": "de", "text": "Bei mir ist gerade die Hölle los.", "expect": [], "negative": true, "note": "Idiomatisch/metaphorisch, kein Sachverhalt über den Sprecher."}
+{"id": "de-018", "lang": "de", "text": "Könnten Sie mir bitte kurz helfen?", "expect": [], "negative": true, "note": ""}
+{"id": "de-019", "lang": "de", "text": "Heute Abend bin ich bei Freunden.", "expect": [], "negative": true, "note": "Zeitlich begrenzter Aufenthalt, kein Wohnort."}
+{"id": "de-020", "lang": "de", "text": "Ich stehe mit beiden Beinen im Leben.", "expect": [], "negative": true, "note": "Idiom, keine wörtliche Eigenschaft."}
+{"id": "de-021", "lang": "de", "text": "Mein Kollege ist aus Berlin.", "expect": [], "negative": true, "note": ""}
+{"id": "de-022", "lang": "de", "text": "Wenn ich doch nur in Rom wohnen würde.", "expect": [], "negative": true, "note": "Irrealis/Wunsch, keine Behauptung."}
+{"id": "de-023", "lang": "de", "text": "Ich habe schon immer davon geträumt, in Paris zu leben.", "expect": [], "negative": true, "note": "Traum, kein Fakt."}
+{"id": "de-024", "lang": "de", "text": "Man sagt, er wohne in Madrid.", "expect": [], "negative": true, "note": "Hörensage über eine dritte Person."}
+{"id": "en-001", "lang": "en", "text": "I live in Dublin.", "expect": [{"slot": "location.residence", "value": "Dublin", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-002", "lang": "en", "text": "My name is Olivia Bennett.", "expect": [{"slot": "identity.name", "value": "Olivia Bennett", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-003", "lang": "en", "text": "I work at Spotify.", "expect": [{"slot": "work.employer", "value": "Spotify", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-004", "lang": "en", "text": "I'm a graphic designer.", "expect": [{"slot": "work.role", "value": "graphic designer", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-005", "lang": "en", "text": "I'm from Vancouver.", "expect": [{"slot": "location.origin", "value": "Vancouver", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-006", "lang": "en", "text": "I love jazz.", "expect": [{"slot": "preference", "value": "jazz", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-007", "lang": "en", "text": "I have green eyes.", "expect": [{"slot": "attribute.eye_color", "value": "green eyes", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-008", "lang": "en", "text": "I don't live in London.", "expect": [{"slot": "location.residence", "value": "London", "polarity": -1}], "negative": false, "note": ""}
+{"id": "en-009", "lang": "en", "text": "I think I'm from Bristol.", "expect": [{"slot": "location.origin", "value": "Bristol", "polarity": 1}], "negative": false, "note": "Unsicherheit: 'I think' — als Behauptung mit Normalpolarität gewertet."}
+{"id": "en-010", "lang": "en", "text": "Actually, I work at Google now.", "expect": [{"slot": "work.employer", "value": "Google", "polarity": 1}], "negative": false, "note": "Korrektur: ersetzt eine frühere Arbeitgeberangabe."}
+{"id": "en-011", "lang": "en", "text": "My email is olivia.bennett@gmail.com.", "expect": [{"slot": "reference.email", "value": "olivia.bennett@gmail.com", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-012", "lang": "en", "text": "I'm not a doctor.", "expect": [{"slot": "work.role", "value": "doctor", "polarity": -1}], "negative": false, "note": ""}
+{"id": "en-013", "lang": "en", "text": "I don't have a cat.", "expect": [{"slot": "attribute.pet", "value": "cat", "polarity": -1}], "negative": false, "note": ""}
+{"id": "en-014", "lang": "en", "text": "I'm a vegetarian.", "expect": [{"slot": "attribute.diet", "value": "vegetarian", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-015", "lang": "en", "text": "My brother works at Google.", "expect": [], "negative": true, "note": ""}
+{"id": "en-016", "lang": "en", "text": "I visited Boston last summer.", "expect": [], "negative": true, "note": ""}
+{"id": "en-017", "lang": "en", "text": "I'm feeling under the weather.", "expect": [], "negative": true, "note": "Idiom für Unwohlsein, kein Attribut."}
+{"id": "en-018", "lang": "en", "text": "Could you please send me the report?", "expect": [], "negative": true, "note": ""}
+{"id": "en-019", "lang": "en", "text": "This weekend I'm staying with friends.", "expect": [], "negative": true, "note": "Vorübergehend, kein Wohnort."}
+{"id": "en-020", "lang": "en", "text": "It's raining cats and dogs here.", "expect": [], "negative": true, "note": "Idiom für Starkregen, kein Fakt."}
+{"id": "en-021", "lang": "en", "text": "My colleague is from Toronto.", "expect": [], "negative": true, "note": ""}
+{"id": "en-022", "lang": "en", "text": "If only I lived in Tokyo.", "expect": [], "negative": true, "note": "Irrealis/Wunsch, keine Behauptung."}
+{"id": "en-023", "lang": "en", "text": "I've always dreamed of living in Rome.", "expect": [], "negative": true, "note": "Traum, kein Fakt."}
+{"id": "en-024", "lang": "en", "text": "They say he's moving to Berlin.", "expect": [], "negative": true, "note": "Hörensage über Dritte."}
+{"id": "mixed-001", "lang": "mixed", "text": "Ich work bei SAP.", "expect": [{"slot": "work.employer", "value": "SAP", "polarity": 1}], "negative": false, "note": ""}
+{"id": "mixed-002", "lang": "mixed", "text": "Mein name is Lena.", "expect": [{"slot": "identity.name", "value": "Lena", "polarity": 1}], "negative": false, "note": ""}
+{"id": "mixed-003", "lang": "mixed", "text": "I love Kaffee.", "expect": [{"slot": "preference", "value": "Kaffee", "polarity": 1}], "negative": false, "note": ""}
+{"id": "mixed-004", "lang": "mixed", "text": "Ich wohne nicht in Zürich.", "expect": [{"slot": "location.residence", "value": "Zürich", "polarity": -1}], "negative": false, "note": ""}
+{"id": "mixed-005", "lang": "mixed", "text": "He lives in Berlin, nicht ich.", "expect": [], "negative": true, "note": "Dritte Person; 'nicht ich' verneint einen Fakt über den Sprecher."}
+{"id": "mixed-006", "lang": "mixed", "text": "My friend works bei SAP.", "expect": [], "negative": true, "note": ""}
+{"id": "fr-001", "lang": "fr", "text": "J'habite à Lyon.", "expect": [{"slot": "location.residence", "value": "Lyon", "polarity": 1}], "negative": false, "note": ""}
+{"id": "fr-002", "lang": "fr", "text": "Je m'appelle Camille.", "expect": [{"slot": "identity.name", "value": "Camille", "polarity": 1}], "negative": false, "note": ""}
+{"id": "fr-003", "lang": "fr", "text": "Je travaille chez Renault.", "expect": [{"slot": "work.employer", "value": "Renault", "polarity": 1}], "negative": false, "note": ""}
+{"id": "fr-004", "lang": "fr", "text": "Peut-être que je suis de Marseille.", "expect": [{"slot": "location.origin", "value": "Marseille", "polarity": 1}], "negative": false, "note": "Unsicherheit: 'peut-être' — als Behauptung mit Normalpolarität gewertet."}
+{"id": "fr-005", "lang": "fr", "text": "Ma sœur habite à Nice.", "expect": [], "negative": true, "note": ""}
+{"id": "fr-006", "lang": "fr", "text": "J'ai visité Paris l'année dernière.", "expect": [], "negative": true, "note": "Vergangenheit, kein aktueller Fakt."}

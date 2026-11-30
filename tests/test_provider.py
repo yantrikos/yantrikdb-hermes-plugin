@@ -2314,7 +2314,12 @@ class TestWaveBSyncTurnExtraction:
         ]
         assert len(extracted) == 1
         meta = extracted[0].kwargs["metadata"]
-        assert meta["extractor"] == "preference"
+        # Default pipeline is the language-pack extractor; the pattern name
+        # carries its pack ("en:preference-prefer"). The legacy pipeline keeps
+        # the old bare name and is covered separately.
+        assert meta["extractor"] == "en:preference-prefer"
+        assert meta["slot"] == "preference"
+        assert meta["language"] == "en"
         assert meta["certainty"] == 0.4
 
     def test_confirmation_extracts_prior_assistant(self, provider, mock_client):

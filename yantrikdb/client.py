@@ -374,6 +374,22 @@ class YantrikDBConfig:
     extraction_enabled: bool = True
     extraction_tier: str = "cheap"
     extraction_certainty: float = 0.4
+    # Which implementation of the cheap tier runs: ``packs`` (the modular
+    # multilingual pipeline, default) or ``legacy`` (the English-only regexes
+    # shipped before it). ``legacy`` exists so a deployment can pin the old
+    # behaviour while a pack is being fixed, not as the recommended setting.
+    extraction_pipeline: str = "packs"
+    # ``auto`` = per-sentence identification; or a comma list of ISO codes
+    # ("de,en") to force routing for a known user profile.
+    extraction_languages: str = "auto"
+    # ``structural`` = do not write a fact whose slot+normalized value+polarity
+    # is already in the process ledger (a confirmation, not a duplicate);
+    # ``off`` = write every candidate. See extraction/dedup.py for what the
+    # ledger does and does not guarantee.
+    extraction_dedup: str = "structural"
+    # ``asserted`` = only write facts stated as true; ``all`` = also write
+    # uncertain/reported/hypothetical candidates, tagged with their modality.
+    extraction_write_modality: str = "asserted"
     # Default recall hides certainty<0.5 candidates so unpromoted noise
     # doesn't outrank canonical memories. Users who want to see candidates
     # opt in (per-call recall arg also overrides this).
@@ -645,6 +661,21 @@ class YantrikDBConfig:
             ).strip().lower(),
             extraction_certainty=_parse_float(
                 _profile_env("YANTRIKDB_EXTRACTION_CERTAINTY"), 0.4,
+            ),
+            extraction_pipeline=(
+                _profile_env("YANTRIKDB_EXTRACTION_PIPELINE", "packs").strip().lower()
+                or "packs"
+            ),
+            extraction_languages=(
+                _profile_env("YANTRIKDB_EXTRACTION_LANGUAGES", "auto").strip() or "auto"
+            ),
+            extraction_dedup=(
+                _profile_env("YANTRIKDB_EXTRACTION_DEDUP", "structural").strip().lower()
+                or "structural"
+            ),
+            extraction_write_modality=(
+                _profile_env("YANTRIKDB_EXTRACTION_WRITE_MODALITY", "asserted")
+                .strip().lower() or "asserted"
             ),
             recall_includes_candidates=_parse_bool(
                 _profile_env("YANTRIKDB_RECALL_INCLUDES_CANDIDATES"),
