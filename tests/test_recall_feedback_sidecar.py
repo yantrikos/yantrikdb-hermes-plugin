@@ -114,21 +114,23 @@ def test_purge_uses_the_file_lock_and_keeps_the_document_valid(provider_module, 
     assert "drop" not in data and "keep" in data
 
 
-def test_write_is_skipped_when_another_writer_repaired_the_file(provider_module, tmp_path):
-    """A repair landing between detection and write must not be overwritten."""
+def test_a_repaired_file_receives_the_increment(provider_module, tmp_path):
+    """Read and write are one critical section: a file repaired in between is loaded,
+    keeps its contents, and the increment lands on top."""
     path = tmp_path / "yantrikdb-recall-feedback.json"
     path.write_text('{"broken": ')
     p = _provider(provider_module, path)
-    assert p._load_recall_feedback() == {}                 # damaged: flag set, {} returned
-    path.write_text('{"repaired": {"surfaced": 7}}')       # another writer fixes it
-    p._bump_recall_feedback(["new"], "surfaced")           # must not destroy that
+    assert p._load_recall_feedback() == {}                 # an earlier read saw damage
+    path.write_text(json.dumps({"repaired": {"surfaced": 7}}))   # another writer fixes it
+    p._bump_recall_feedback(["new"], "surfaced")
     data = json.loads(path.read_text())
-    assert data.get("repaired", {}).get("surfaced") == 7
-    assert not list(tmp_path.glob("*.corrupt-*")), "the repaired file was moved aside"
+    assert data["repaired"]["surfaced"] == 7, "the repaired entry was lost"
+    assert data["new"]["surfaced"] == 1, "the increment was dropped"
+    assert not list(tmp_path.glob("*.corrupt-*")), "a valid file was quarantined"
 
 
-def test_write_survives_when_the_damaged_file_cannot_be_moved(provider_module, tmp_path, monkeypatch):
-    """If the filesystem refuses the move, the new document still lands (atomically)."""
+def test_damaged_file_is_kept_when_it_cannot_be_moved(provider_module, tmp_path, monkeypatch):
+    """If the filesystem refuses the move, the damaged file wins: nothing is overwritten."""
     path = tmp_path / "yantrikdb-recall-feedback.json"
     path.write_text('{"broken": ')
     p = _provider(provider_module, path)
@@ -146,6 +148,5 @@ def test_write_survives_when_the_damaged_file_cannot_be_moved(provider_module, t
     p._bump_recall_feedback(["new"], "surfaced")
 
     monkeypatch.setattr(_os, "replace", real_replace)
-    data = json.loads(path.read_text())
-    assert data["new"]["surfaced"] == 1
+    assert path.read_text() == '{"broken": ', "the damaged file was overwritten"
     assert not list(tmp_path.glob("*.corrupt-*"))

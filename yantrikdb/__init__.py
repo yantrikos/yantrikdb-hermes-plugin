@@ -3444,9 +3444,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
     def _purge_recall_feedback(self, rid: str) -> None:
         if self._recall_feedback_path is None or not rid:
             return
-        # Same two guards as _bump_recall_feedback: the purge is also a read-modify-write.
+        # Same critical section as _bump_recall_feedback: the purge is also a
+        # read-modify-write, and a damaged file is handled the same way.
         with self._recall_feedback_lock, self._recall_feedback_file_lock():
-            data = self._load_recall_feedback()
+            data, state = self._read_recall_feedback_raw()
+            if state == "corrupt" and not self._quarantine_damaged_sidecar():
+                return
+            if state == "corrupt":
+                data = {}
             if rid in data:
                 data.pop(rid, None)
                 self._save_recall_feedback(data)
@@ -4008,35 +4013,58 @@ class YantrikDBMemoryProvider(MemoryProvider):
 
     _RECALL_FEEDBACK_MAX = 1000
 
-    def _load_recall_feedback(self) -> dict[str, dict[str, Any]]:
-        if (
-            self._recall_feedback_path is None
-            or not self._recall_feedback_path.exists()
-        ):
-            return {}
+    def _read_recall_feedback_raw(self) -> tuple[dict[str, dict[str, Any]], str]:
+        """Read the sidecar and say what state it is in: ok | missing | corrupt.
+
+        Reading is deliberately separate from acting on it: the caller decides, under the
+        file lock, what to do with a damaged document.
+        """
+        path = self._recall_feedback_path
+        if path is None or not path.exists():
+            return {}, "missing"
         try:
-            raw = json.loads(
-                self._recall_feedback_path.read_text(encoding="utf-8"),
-            )
+            raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as e:
-            # A torn write must not silently reset the whole sidecar: keep the file for
-            # inspection and say so at warning level once.
-            # Remember that the file on disk is damaged: the next write must move it
-            # aside instead of overwriting evidence of the loss.
-            self._recall_feedback_corrupt = True
-            if not getattr(self, "_recall_feedback_corrupt_warned", False):
-                self._recall_feedback_corrupt_warned = True
-                logger.warning(
-                    "recall-feedback sidecar unreadable (%s): %s — starting from empty, "
-                    "the file is left in place",
-                    self._recall_feedback_path, e,
-                )
-            else:
-                logger.debug("recall-feedback read failed: %s", e)
-            return {}
-        return raw if isinstance(raw, dict) else {}
+            logger.debug("recall-feedback read failed: %s", e)
+            return {}, "corrupt"
+        return (raw if isinstance(raw, dict) else {}), "ok"
+
+    def _quarantine_damaged_sidecar(self) -> bool:
+        """Move a damaged sidecar aside. False when it cannot be moved — then it must stay.
+
+        Called under the file lock, so nothing can repair or replace the file between the
+        corruption check and this move.
+        """
+        backup = self._recall_feedback_path.with_name(
+            f"{self._recall_feedback_path.name}.corrupt-{int(time.time())}"
+        )
+        try:
+            os.replace(self._recall_feedback_path, backup)
+        except OSError as e:
+            logger.warning(
+                "recall-feedback: damaged sidecar could not be preserved (%s); "
+                "refusing to overwrite it",
+                e,
+            )
+            return False
+        logger.warning("recall-feedback: damaged sidecar moved to %s before rewriting", backup)
+        return True
+
+    def _load_recall_feedback(self) -> dict[str, dict[str, Any]]:
+        """Best-effort read for callers that only want the data (recall boost)."""
+        data, state = self._read_recall_feedback_raw()
+        if state == "corrupt" and not getattr(self, "_recall_feedback_corrupt_warned", False):
+            self._recall_feedback_corrupt_warned = True
+            logger.warning(
+                "recall-feedback sidecar unreadable (%s): %s — reading as empty; "
+                "the file is left in place until a write can quarantine it",
+                self._recall_feedback_path,
+                "invalid JSON",
+            )
+        return data
 
     def _save_recall_feedback(self, data: dict[str, dict[str, Any]]) -> None:
+        """Atomic write. Corruption handling belongs to the caller, under the lock."""
         if self._recall_feedback_path is None:
             return
         # Prune to the most-recently-touched entries if oversized.
@@ -4050,48 +4078,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
         try:
             parent = self._recall_feedback_path.parent
             parent.mkdir(parents=True, exist_ok=True)
-            if getattr(self, "_recall_feedback_corrupt", False):
-                # The file was unreadable when this provider loaded it. Two things can have
-                # happened since:
-                #   (a) another process repaired it — then the disk copy is authoritative
-                #       and this write would destroy the repair, so it is skipped;
-                #   (b) it is still damaged — keep it for inspection, then start fresh.
-                repaired = False
-                try:
-                    raw = json.loads(self._recall_feedback_path.read_text(encoding="utf-8"))
-                    repaired = isinstance(raw, dict)
-                except (OSError, json.JSONDecodeError):
-                    repaired = False
-                if repaired:
-                    logger.warning(
-                        "recall-feedback: sidecar was repaired by another writer while this "
-                        "provider held a damaged view — skipping this write instead of "
-                        "overwriting the repair"
-                    )
-                    self._recall_feedback_corrupt = False
-                    return
-                backup = self._recall_feedback_path.with_name(
-                    f"{self._recall_feedback_path.name}.corrupt-{int(time.time())}"
-                )
-                try:
-                    os.replace(self._recall_feedback_path, backup)
-                    logger.warning(
-                        "recall-feedback: damaged sidecar moved to %s before rewriting",
-                        backup,
-                    )
-                except OSError as move_error:
-                    # The filesystem refused the move (permissions, immutable, another
-                    # mount). The write below still replaces the file atomically; the only
-                    # thing lost is the damaged copy, which is logged here.
-                    logger.warning(
-                        "recall-feedback: could not preserve the damaged sidecar (%s); "
-                        "it will be replaced",
-                        move_error,
-                    )
-                self._recall_feedback_corrupt = False
-            # Atomic replace, unique temp name: a reader (or a crash) never sees a
-            # half-written document, and two writers without fcntl cannot collide on the
-            # temp file itself.
+            # Unique temp name + os.replace: a reader (or a crash) never sees a half-written
+            # document, and two writers without fcntl cannot collide on the temp file.
             fd, tmp_name = tempfile.mkstemp(
                 dir=str(parent), prefix=self._recall_feedback_path.name + ".", suffix=".tmp"
             )
@@ -4112,8 +4100,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
 
         The in-process lock only covers one provider instance. Two Hermes processes on the
         same home (a gateway and a CLI turn) read-modify-write the same file; without this
-        one of them overwrites the other's increments. Best effort on platforms without
-        fcntl: the atomic replace still prevents a torn file.
+        one of them overwrites the other's increments. Best effort where fcntl is missing:
+        the atomic replace still prevents a torn file, and the corruption handling below
+        then refuses to destroy an unreadable document.
         """
         if self._recall_feedback_path is None:
             yield
@@ -4139,12 +4128,22 @@ class YantrikDBMemoryProvider(MemoryProvider):
             yield
 
     def _bump_recall_feedback(self, rids: list[str], field: str) -> None:
-        """Increment ``field`` ('surfaced' or 'reinforced') for each rid."""
+        """Increment ``field`` ('surfaced' or 'reinforced') for each rid.
+
+        One critical section: read, decide about a damaged file, mutate, write. Nothing is
+        remembered between calls, so a file repaired by another writer is simply loaded —
+        its contents survive and the increment lands on top of them.
+        """
         if self._recall_feedback_path is None or not rids:
             return
         now = time.time()
         with self._recall_feedback_lock, self._recall_feedback_file_lock():
-            data = self._load_recall_feedback()
+            data, state = self._read_recall_feedback_raw()
+            if state == "corrupt" and not self._quarantine_damaged_sidecar():
+                # Preserving the damaged document beats recording this increment.
+                return
+            if state == "corrupt":
+                data = {}
             for rid in rids:
                 if not rid:
                     continue
