@@ -64,17 +64,44 @@ def test_transient_error_does_not_latch_the_buffer(provider_module):
 
 
 def test_missing_method_still_latches(provider_module):
-    class NoBuffer(Client):
-        def record_turn(self, *a, **k):
-            raise AttributeError("no record_turn")
+    class NoBuffer:
+        """A client that genuinely has no record_turn (old engine).
+
+        No __getattr__ fallback: that would fabricate the very attribute we are testing for.
+        """
+
+        def remember(self, text, **kw):
+            return {"rid": "r"}
+
+        def health(self):
+            return {"ok": True}
 
     p = _provider(provider_module, NoBuffer())
     _sync(p)
     assert p._conversation_buffer_unavailable is True
 
 
+def test_attribute_error_inside_the_method_does_not_latch(provider_module):
+    """A bug inside record_turn is not a missing capability (review note)."""
+    class Buggy(Client):
+        def record_turn(self, *a, **k):
+            raise AttributeError("'NoneType' object has no attribute 'get'")
+
+    p = _provider(provider_module, Buggy())
+    _sync(p)
+    assert p._conversation_buffer_unavailable is False
+
+
 def test_missing_endpoint_still_latches(provider_module):
-    client = Client(error=provider_module.YantrikDBClientError("404: no such route"))
+    client = Client(error=provider_module.YantrikDBClientError("404: no such route", status=404))
     p = _provider(provider_module, client)
     _sync(p)
     assert p._conversation_buffer_unavailable is True
+
+
+def test_message_text_mentioning_404_does_not_latch(provider_module):
+    """Branching on the message text was the review's objection: a body can quote a 404."""
+    client = Client(error=provider_module.YantrikDBClientError("400: query rejected, see 404 doc"))
+    p = _provider(provider_module, client)
+    _sync(p)
+    assert p._conversation_buffer_unavailable is False

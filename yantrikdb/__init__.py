@@ -2540,6 +2540,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return
         if self._conversation_buffer_unavailable:
             return
+        # Capability probe, not an exception ladder: an AttributeError raised *inside*
+        # record_turn (a bug in that path) is not evidence that the method is missing.
+        if not hasattr(self._client, "record_turn"):
+            self._conversation_buffer_unavailable = True
+            logger.info(
+                "YantrikDB conversation buffer unavailable (client has no record_turn) — disabling.",
+            )
+            return
         max_turns = self._config.conversation_buffer_max_turns
         for role, content in (("user", user_content),
                               ("assistant", assistant_content)):
@@ -2549,17 +2557,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 self._client.record_turn(
                     role, content, namespace=namespace, max_turns=max_turns,
                 )
-            except AttributeError:
-                # The engine has no record_turn at all: that will not change during this
-                # process, so stop trying.
-                self._conversation_buffer_unavailable = True
-                logger.info(
-                    "YantrikDB conversation buffer unavailable "
-                    "(needs yantrikdb>=0.9.0 / server endpoint) — disabling.",
-                )
+            except AttributeError as e:
+                # Raised from inside a method that exists: a defect in that path, not a
+                # missing capability. Do not latch on it.
+                logger.debug("YantrikDB record_turn raised AttributeError internally: %s", e)
                 return
             except YantrikDBClientError as e:
-                if "404" in str(e):
+                if getattr(e, "status", None) == 404:
                     # Endpoint missing on this server: same as a missing method.
                     self._conversation_buffer_unavailable = True
                     logger.info(
