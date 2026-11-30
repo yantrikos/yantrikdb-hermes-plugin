@@ -1848,6 +1848,16 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return
 
         self._session_id = session_id or ""
+        # The cadence marker is process-scoped state, but `_turn_number` is
+        # session-scoped: Hermes passes `agent._user_turn_count`, which starts
+        # again at 1 in a new session. Without this reset, one long session
+        # pushes the marker to N and every later session in the same process
+        # satisfies `turn - N < cadence` for its whole lifetime — periodic
+        # maintenance never runs again until the process restarts.
+        # `_last_maintenance_at` is deliberately NOT reset: it is a wall-clock
+        # floor in the same monotonic domain and must keep suppressing bursts
+        # across session boundaries.
+        self._last_maintenance_turn = 0
         hermes_home_raw = kwargs.get("hermes_home")
         hermes_home = Path(hermes_home_raw) if hermes_home_raw else None
         self._config = YantrikDBConfig.load(hermes_home)
