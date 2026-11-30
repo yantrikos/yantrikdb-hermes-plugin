@@ -1,0 +1,88 @@
+"""The recall-feedback sidecar must not lose counts silently.
+
+Three failure modes were reproduced against 7fcdb7e with a real file:
+
+A) two provider instances in one process (each with its own threading.Lock) read the
+   same document, and the later writer drops the earlier one's increments
+B) a torn write (crash between truncate and flush) left invalid JSON, which the loader
+   turned into an empty sidecar — total loss, silently
+C) the write was a plain `write_text`, so a reader could observe a partial document
+
+The fix is a temp file + `os.replace` (atomic) and a file lock for the cross-instance
+and cross-process read-modify-write.
+"""
+from __future__ import annotations
+
+import json
+import threading
+
+
+def _provider(provider_module, path):
+    p = provider_module.YantrikDBMemoryProvider()
+    p._recall_feedback_path = path
+    p._recall_feedback_lock = threading.Lock()
+    return p
+
+
+def test_torn_file_is_not_silently_discarded(provider_module, tmp_path):
+    path = tmp_path / "yantrikdb-recall-feedback.json"
+    path.write_text('{"rid-1": {"surfaced": 3, "reinfor')
+    p = _provider(provider_module, path)
+
+    assert p._load_recall_feedback() == {}
+    assert path.exists(), "the damaged file must stay for inspection"
+
+
+def test_save_is_atomic(provider_module, tmp_path):
+    path = tmp_path / "yantrikdb-recall-feedback.json"
+    p = _provider(provider_module, path)
+    p._bump_recall_feedback(["rid-1"], "surfaced")
+
+    assert not list(tmp_path.glob("*.tmp")), "a temp file was left behind"
+    assert json.loads(path.read_text())["rid-1"]["surfaced"] == 1
+
+
+def test_two_instances_do_not_lose_increments(provider_module, tmp_path):
+    """The reproduced loss: 40 expected increments, 20 survived."""
+    path = tmp_path / "yantrikdb-recall-feedback.json"
+    a = _provider(provider_module, path)
+    b = _provider(provider_module, path)
+
+    def bump(prov, prefix):
+        for i in range(20):
+            prov._bump_recall_feedback([f"{prefix}{i}"], "surfaced")
+
+    t1 = threading.Thread(target=bump, args=(a, "a"))
+    t2 = threading.Thread(target=bump, args=(b, "b"))
+    t1.start()
+    t2.start()
+    t1.join(20)
+    t2.join(20)
+
+    data = json.loads(path.read_text())
+    assert len(data) == 40, f"{len(data)} of 40 rids survived"
+
+
+def test_second_process_view_sees_a_complete_document(provider_module, tmp_path):
+    """A reader must never observe a half-written file (atomic replace)."""
+    path = tmp_path / "yantrikdb-recall-feedback.json"
+    p = _provider(provider_module, path)
+    errors = []
+    stop = threading.Event()
+
+    def reader():
+        while not stop.is_set():
+            try:
+                json.loads(path.read_text())
+            except FileNotFoundError:
+                pass
+            except json.JSONDecodeError as exc:  # pragma: no cover - the bug
+                errors.append(exc)
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    for i in range(50):
+        p._bump_recall_feedback([f"rid-{i}"], "surfaced")
+    stop.set()
+    t.join(5)
+    assert not errors, f"reader saw invalid JSON {len(errors)}×"

@@ -4017,7 +4017,17 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 self._recall_feedback_path.read_text(encoding="utf-8"),
             )
         except (OSError, json.JSONDecodeError) as e:
-            logger.debug("recall-feedback read failed: %s", e)
+            # A torn write must not silently reset the whole sidecar: keep the file for
+            # inspection and say so at warning level once.
+            if not getattr(self, "_recall_feedback_corrupt_warned", False):
+                self._recall_feedback_corrupt_warned = True
+                logger.warning(
+                    "recall-feedback sidecar unreadable (%s): %s — starting from empty, "
+                    "the file is left in place",
+                    self._recall_feedback_path, e,
+                )
+            else:
+                logger.debug("recall-feedback read failed: %s", e)
             return {}
         return raw if isinstance(raw, dict) else {}
 
@@ -4034,18 +4044,55 @@ class YantrikDBMemoryProvider(MemoryProvider):
             data = dict(ordered[: self._RECALL_FEEDBACK_MAX])
         try:
             self._recall_feedback_path.parent.mkdir(parents=True, exist_ok=True)
-            self._recall_feedback_path.write_text(
-                json.dumps(data), encoding="utf-8",
+            # Atomic replace: a reader (or a crash) never sees a half-written document.
+            # The old plain write_text could leave invalid JSON, which _load turned into
+            # an empty sidecar — a silent total loss of every count.
+            tmp = self._recall_feedback_path.with_name(
+                self._recall_feedback_path.name + ".tmp"
             )
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            os.replace(tmp, self._recall_feedback_path)
         except OSError as e:
             logger.debug("recall-feedback persist failed: %s", e)
+
+    @contextlib.contextmanager
+    def _recall_feedback_file_lock(self):
+        """Cross-process guard for the sidecar.
+
+        The in-process lock only covers one provider instance. Two Hermes processes on the
+        same home (a gateway and a CLI turn) read-modify-write the same file; without this
+        one of them overwrites the other's increments. Best effort on platforms without
+        fcntl: the atomic replace still prevents a torn file.
+        """
+        if self._recall_feedback_path is None:
+            yield
+            return
+        lock_path = self._recall_feedback_path.with_name(
+            self._recall_feedback_path.name + ".lock"
+        )
+        try:
+            import fcntl
+        except ImportError:  # pragma: no cover - non-POSIX
+            yield
+            return
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            with lock_path.open("a+") as handle:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except OSError as e:  # pragma: no cover - lock unavailable
+            logger.debug("recall-feedback lock unavailable (%s), continuing", e)
+            yield
 
     def _bump_recall_feedback(self, rids: list[str], field: str) -> None:
         """Increment ``field`` ('surfaced' or 'reinforced') for each rid."""
         if self._recall_feedback_path is None or not rids:
             return
         now = time.time()
-        with self._recall_feedback_lock:
+        with self._recall_feedback_lock, self._recall_feedback_file_lock():
             data = self._load_recall_feedback()
             for rid in rids:
                 if not rid:
