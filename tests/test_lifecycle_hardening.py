@@ -1,0 +1,198 @@
+"""Hardening of the lifecycle fix itself (#122 review round 2).
+
+Each test attacks the correction rather than the original bug: a permanent engine
+error that must not be retried, the lock's coverage of the whole cycle, per-stage
+write guards, a bounded teardown, the worker cap, and whether memory and skills are
+really taken from the same request under the host's hook order.
+"""
+from __future__ import annotations
+
+import sys as _sys
+import threading
+import time
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+
+def _err(provider, name: str) -> type:
+    """The error class from the module that defines this provider (no hard-coded package name)."""
+    return getattr(_sys.modules[type(provider).__module__], name)
+
+
+class Client(MagicMock):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.think_calls = 0
+        self.think_gate = threading.Event()
+        self.think_gate.set()
+        self.think_error: type | None = None
+        self.writes: list[str] = []
+        self.recall_gate = threading.Event()
+        self.recall_gate.set()
+        self.recall_entered = threading.Event()
+
+    def recall(self, query, *, namespace=None, top_k=None, domain=None):
+        self.recall_entered.set()
+        self.recall_gate.wait(10)
+        return {"results": [{"rid": f"rid-{query}", "text": f"memory about {query}",
+                             "score": 0.9, "namespace": namespace or "ns",
+                             "created_at": time.time(), "metadata": {"source": "hermes"}}]}
+
+    def skill_search(self, query, top_k=None):
+        return {"skills": [{"skill_id": f"skill-{query}", "skill_type": "procedure",
+                            "score": 0.9, "body": "b"}]}
+
+    def think(self, **kwargs):
+        self.think_calls += 1
+        self.think_gate.wait(10)
+        if self.think_error is not None:
+            raise self.think_error("boom")
+        return {"consolidation_count": 1, "conflicts_found": 0, "duration_ms": 1}
+
+    def remember(self, text, **kwargs):
+        self.writes.append("remember")
+        return {"rid": "x"}
+
+    def record_turn(self, **kwargs):
+        self.writes.append("record_turn")
+        return {}
+
+
+@pytest.fixture
+def make(provider_module):
+    def build(client=None):
+        c = client or Client()
+        p = provider_module.YantrikDBMemoryProvider()
+        with patch.object(provider_module, "make_backend", return_value=c):
+            p.initialize("S1", agent_workspace="ws", agent_identity="coder", platform="cli")
+        return p, c
+    return build
+
+
+def _pass_is_due(p):
+    p._config.maintenance_cadence_turns = 1
+    p._config.maintenance_min_interval_seconds = 0
+    p._turn_number, p._last_maintenance_turn, p._last_maintenance_at = 5, -100, 0.0
+
+
+def test_permanent_error_is_not_retried(make, provider_module, monkeypatch):
+    monkeypatch.setattr(provider_module, "_MAINTENANCE_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    p, c = make()
+    c.think_error = _err(p, "YantrikDBClientError")   # permanent: retrying cannot help
+    assert p._run_maintenance(reason="probe") is False
+    assert c.think_calls == 1
+
+
+def test_transient_error_is_retried(make, provider_module, monkeypatch):
+    monkeypatch.setattr(provider_module, "_MAINTENANCE_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    p, c = make()
+    c.think_error = _err(p, "YantrikDBTransientError")
+    assert p._run_maintenance(reason="probe") is False
+    assert c.think_calls == 1 + 3
+
+
+def test_lock_covers_the_trigger_drain_and_gap_tasks(make, monkeypatch):
+    p, c = make()
+    p._config.auto_acknowledge_triggers = True
+    p._config.auto_gap_tasks = True
+    seen = {}
+
+    def drain():
+        seen["ack"] = p._maintenance_lock.locked()
+
+    def gaps():
+        seen["gaps"] = p._maintenance_lock.locked()
+
+    monkeypatch.setattr(p, "_auto_acknowledge_pending_triggers", drain)
+    monkeypatch.setattr(p, "_auto_gap_tasks", gaps)
+    assert p._run_maintenance(reason="probe") is True
+    assert seen == {"ack": True, "gaps": True}
+
+
+def test_teardown_wait_is_bounded(make, provider_module, monkeypatch):
+    monkeypatch.setattr(provider_module, "_MAINTENANCE_SHUTDOWN_WAIT", 0.3)
+    p, c = make()
+    c.think_gate.clear()                     # a pass that never finishes
+    _pass_is_due(p)
+    p.on_turn_start(5, "hello")
+    c.think_calls or time.sleep(0.1)
+    t0 = time.time()
+    p.shutdown()
+    took = time.time() - t0
+    assert took < 3.0, f"teardown waited {took:.1f}s despite a stuck pass"
+    c.think_gate.set()
+
+
+def test_explicit_think_refuses_when_a_teardown_starts_while_waiting(make, provider_module):
+    p, c = make()
+    c.think_gate.clear()
+    _pass_is_due(p)
+    p.on_turn_start(5, "hello")              # periodic pass owns the lock
+    calls_before = c.think_calls
+
+    def stop_soon():
+        time.sleep(0.2)
+        p._maintenance_shutdown = True
+
+    threading.Thread(target=stop_soon, daemon=True).start()
+    out = p._do_think({})
+    assert "maintenance is stopping" in out.lower()
+    assert c.think_calls == calls_before          # the tool did not start a pass
+    c.think_gate.set()
+
+
+def test_sync_stage_guard_drops_later_stages_after_teardown(make):
+    """Barrier test: the worker EXISTS before teardown, not after it."""
+    p, c = make()
+    p._config.sync_user_messages = True
+    p._config.extraction_enabled = True
+    p._config.extraction_tier = "cheap"
+    p._config.conversation_buffer_enabled = True
+    gate = threading.Event()
+    orig = c.remember
+
+    def blocking_remember(text, **kw):
+        gate.wait(10)
+        return orig(text, **kw)
+
+    c.remember = blocking_remember
+    p._extract_and_record = lambda *a, **k: c.writes.append("extract")
+    p._record_conversation_turns = lambda *a, **k: c.writes.append("record_turn")
+    p.sync_turn("a user message", "an answer")
+    time.sleep(0.2)                            # worker is inside remember()
+    p.shutdown()                               # generation moves while it runs
+    gate.set()
+    p._sync_thread.join(10)
+    assert "remember" in c.writes             # the in-flight write completed
+    assert "record_turn" not in c.writes      # no later stage started
+
+
+def test_prefetch_workers_are_bounded_without_queueing(make):
+    p, c = make()
+    c.recall_gate.clear()
+    for q in ("q1", "q2"):
+        p.queue_prefetch(q, session_id="S1")
+        c.recall_entered.wait(5)
+        c.recall_entered.clear()
+    live = {w for w in p._prefetch_workers if w.is_alive()}
+    assert len(live) == 2
+    p.queue_prefetch("q3", session_id="S1")   # at capacity: skipped, not queued
+    assert len({w for w in p._prefetch_workers if w.is_alive()}) == 2
+    c.recall_gate.set()
+
+
+def test_memory_and_skills_come_from_the_same_request(make):
+    p, c = make()
+    p._config.auto_skill_attach = True
+    p._config.skills_enabled = True
+    p.queue_prefetch("qSame", session_id="S1")
+    p._prefetch_thread.join(10)
+    entry = p._prefetch_pending
+    assert entry is not None
+    request = entry["request"]
+    # Host order: system_prompt_block() (skills) runs before prefetch() (memory block).
+    skills_block = p._format_auto_skill_block()
+    assert "skill-qSame" in skills_block
+    assert entry["request"] == request        # same record, same request id
+    assert "memory about qSame" in p.prefetch("qSame+1", session_id="S1")
