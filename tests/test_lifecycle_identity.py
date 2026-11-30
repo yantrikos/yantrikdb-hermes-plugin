@@ -78,8 +78,7 @@ class BlockingClient(MagicMock):
 
 
 @pytest.fixture
-def provider_of(provider_module, monkeypatch):
-    monkeypatch.setattr(provider_module, "_MAINTENANCE_RETRY_DELAYS", (0.0, 0.0, 0.0))
+def provider_of(provider_module):
 
     def make(client=None):
         client = client or BlockingClient()
