@@ -2168,6 +2168,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     namespace=namespace,
                     top_k=top_k,
                     domain=domain,
+                    # The same window applies to every namespace: an as_of recall that
+                    # silently returns CURRENT records from a fallback namespace looks
+                    # complete and is not (issue reported 2026-11-30).
+                    **extra,
                 ).get("results", []) or [],
             )
         if not fallback_sets:
@@ -2328,6 +2332,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         r for r in results
                         if (r.get("score") or 0.0) >= cfg.auto_recall_min_score
                     ]
+                    # Same rule as the recall tool: unconfirmed extracted candidates are
+                    # hidden from the prompt unless the operator opted in. Without this the
+                    # automatic path injected what the tool path deliberately withholds.
+                    if not cfg.recall_includes_candidates:
+                        results = [
+                            r for r in results
+                            if (r.get("metadata") or {}).get("source") != "extracted"
+                        ]
                 block = _format_recall_block(
                     results, limit=5,
                     third_party_namespaces=tuple(self._pack_namespaces()),
