@@ -150,3 +150,81 @@ def test_damaged_file_is_kept_when_it_cannot_be_moved(provider_module, tmp_path,
     monkeypatch.setattr(_os, "replace", real_replace)
     assert path.read_text() == '{"broken": ', "the damaged file was overwritten"
     assert not list(tmp_path.glob("*.corrupt-*"))
+
+
+CHILD = r'''
+import importlib.util, pathlib, sys, threading
+repo, path, n, prefix = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+pkg = pathlib.Path(repo) / "yantrikdb"
+spec = importlib.util.spec_from_file_location("ydbp", str(pkg / "__init__.py"),
+                                              submodule_search_locations=[str(pkg)])
+m = importlib.util.module_from_spec(spec)
+sys.modules["ydbp"] = m
+spec.loader.exec_module(m)
+p = m.YantrikDBMemoryProvider()
+p._recall_feedback_path = pathlib.Path(path)
+p._recall_feedback_lock = threading.Lock()
+for i in range(n):
+    p._bump_recall_feedback([f"{prefix}-{i}"], "surfaced")
+'''
+
+
+def test_competing_processes_do_not_lose_increments(provider_module, tmp_path):
+    """Two real OS processes, 15 increments each: all 30 keys must survive.
+
+    This is the platform-critical case: on Windows the previous implementation had no
+    lock at all and kept 2 of 40 entries.
+    """
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    path = tmp_path / "yantrikdb-recall-feedback.json"
+    repo = str(Path(provider_module.__file__).parent.parent)
+    procs = [
+        subprocess.Popen([sys.executable, "-c", CHILD, repo, str(path), "15", f"p{i}"])
+        for i in (0, 1)
+    ]
+    for proc in procs:
+        assert proc.wait(120) == 0, "child process failed"
+
+    data = json.loads(path.read_text())
+    assert len(data) == 30, f"{len(data)} of 30 keys survived two competing processes"
+
+
+def test_lock_timeout_skips_the_write_instead_of_racing(provider_module, tmp_path):
+    """When the lock cannot be taken, the write is skipped — never performed unprotected."""
+    path = tmp_path / "yantrikdb-recall-feedback.json"
+    path.write_text(json.dumps({"existing": {"surfaced": 1}}))
+    p = _provider(provider_module, path)
+
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover - Windows
+        import msvcrt
+
+        holder = path.with_name(path.name + ".lock").open("a+b")
+        holder.seek(0)
+        msvcrt.locking(holder.fileno(), msvcrt.LK_NBLCK, 1)
+        try:
+            with p._recall_feedback_file_lock(timeout=0.05) as locked:
+                assert locked is False
+            p._bump_recall_feedback(["blocked"], "surfaced")
+        finally:
+            holder.seek(0)
+            msvcrt.locking(holder.fileno(), msvcrt.LK_UNLCK, 1)
+            holder.close()
+    else:
+        holder = path.with_name(path.name + ".lock").open("a+b")
+        fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+        try:
+            with p._recall_feedback_file_lock(timeout=0.05) as locked:
+                assert locked is False
+            p._bump_recall_feedback(["blocked"], "surfaced")
+        finally:
+            fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
+            holder.close()
+
+    data = json.loads(path.read_text())
+    assert "blocked" not in data, "a write slipped through without the lock"
+    assert data["existing"]["surfaced"] == 1

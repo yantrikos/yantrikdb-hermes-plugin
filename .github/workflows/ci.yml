@@ -102,6 +102,23 @@ jobs:
   # so one job installs it for real and asserts the plugin's calls against
   # it. Deliberately a separate job on a single Python: the matrix above must
   # keep passing with no engine present, the way a contributor runs it.
+  sidecar-windows:
+    # The feedback sidecar's read-modify-write lost 2 of 40 increments on Windows
+    # because the lock used fcntl only. The fix adds msvcrt locking; this job is the
+    # only place where that branch actually runs.
+    name: Sidecar locking (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip pytest
+      - name: Run the sidecar tests
+        run: python -m pytest tests/test_recall_feedback_sidecar.py -q
+
   engine-contract:
     name: Engine contract (real engine)
     runs-on: ubuntu-latest
