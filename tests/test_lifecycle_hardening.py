@@ -84,12 +84,14 @@ def test_permanent_error_is_not_retried(make, provider_module, monkeypatch):
     assert c.think_calls == 1
 
 
-def test_transient_error_is_retried(make, provider_module, monkeypatch):
-    monkeypatch.setattr(provider_module, "_MAINTENANCE_RETRY_DELAYS", (0.0, 0.0, 0.0))
+def test_transient_error_is_not_retried(make):
+    """`think()` is a POST with unknown commit state: an immediate replay could duplicate
+    consolidation. The next cadence attempt is the retry."""
     p, c = make()
     c.think_error = _err(p, "YantrikDBTransientError")
     assert p._run_maintenance(reason="probe") is False
-    assert c.think_calls == 1 + 3
+    assert c.think_calls == 1
+    assert p._maintenance_failures == 1
 
 
 def test_lock_covers_the_trigger_drain_and_gap_tasks(make, monkeypatch):
@@ -236,8 +238,8 @@ def test_worker_cap_holds_under_concurrent_queue_calls(make):
         t.start()
     for t in threads:
         t.join(10)
-    live = {w for w in p._prefetch_workers if w.is_alive()}
-    assert len(live) <= 2, f"{len(live)} workers started despite the cap"
+    live = [t for t in threading.enumerate() if t.name == "yantrikdb-prefetch"]
+    assert len(live) <= 2, f"{len(live)} real worker threads started despite the cap"
     c.recall_gate.set()
 
 
@@ -261,3 +263,37 @@ def test_no_drain_or_gap_tasks_once_a_teardown_has_begun(make, monkeypatch):
     p._run_maintenance(reason="probe")
     _t.sleep(0.3)
     assert ran == {"ack": 0, "gaps": 0}, ran
+
+
+def test_skill_block_is_refused_in_a_later_turn(make):
+    """The turn number is the identity: a request may serve both surfaces, but only in
+    the turn that touched it first (review defect 3: skill surfaced one turn late)."""
+    p, c = make()
+    p._config.auto_skill_attach = True
+    p._config.skills_enabled = True
+    p._turn_number = 5
+    p.queue_prefetch("qSkill", session_id="S1")
+    p._prefetch_thread.join(10)
+    assert "skill-qSkill" in p._format_auto_skill_block()
+    # the same request also publishes a memory block; a LATER turn must not see the skills
+    p._turn_number = 6
+    assert p._format_auto_skill_block() == ""
+
+
+def test_hygiene_consolidation_respects_the_maintenance_lock(make):
+    """`yantrikdb_hygiene(consolidate=True)` used to call think() outside the lock."""
+    p, c = make()
+    p._maintenance_lock.acquire()
+    try:
+        out = p._do_hygiene({"action": "apply", "consolidate": True})
+        assert "another maintenance pass" in out
+        assert c.think_calls == 0
+    finally:
+        p._maintenance_lock.release()
+
+
+def test_publish_rejects_a_stale_session_key(make):
+    p, c = make()
+    p._session_id = "S2"
+    p._prefetch_active_session = "S2"
+    assert p._publish_prefetch(1, "S1", p._session_generation, "block", []) is False
