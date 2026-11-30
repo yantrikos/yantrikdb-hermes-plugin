@@ -147,7 +147,15 @@ def test_stats_remains_readable_without_an_engine(provider_module):
     p._client = None                      # engine gone, counters stay
     payload = json.loads(p._do_stats())
     assert payload["engine"].startswith("unavailable")
+    # An unreachable store is not an empty one: unknown is null, not zero.
+    assert payload["active_memories"] is None
+    assert all(payload[name] is None for name in engine_counter_fields(payload))
     assert payload["write_outcomes"].get("sync.user|persisted") == 1
+
+
+def engine_counter_fields(payload):
+    return [k for k in payload if k.endswith("_memories") or k in
+            ("edges", "entities", "operations", "open_conflicts", "pending_triggers")]
 
 
 def test_message_uid_from_the_transcript_reaches_the_write(provider_module):
@@ -191,8 +199,12 @@ def test_delegation_discard_reasons(provider_module):
     assert _outcomes(p).get("delegation|discarded|disabled") == 1
 
 
-def test_keyed_write_reports_reuse(provider_module):
-    """A keyed write that returns the existing row is 'persisted|reused-conflict'."""
+def test_keyed_write_conflict_is_failed_not_persisted(provider_module):
+    """A conflict returns the *existing* row: the requested write did not happen.
+
+    Counting it as persisted would make "the store accepted my text" and "the
+    store refused my text and handed me an older row" the same number.
+    """
     class Keyed(Client):
         def remember(self, text, **kw):
             self.writes.append(("remember", kw.get("metadata", {})))
@@ -200,7 +212,20 @@ def test_keyed_write_reports_reuse(provider_module):
 
     p = _provider(provider_module, Keyed())
     _sync(p)
-    assert _outcomes(p).get("sync.user|persisted|reused-conflict") == 1
+    assert _outcomes(p).get("sync.user|failed|conflict") == 1
+    assert "sync.user|persisted|reused-conflict" not in _outcomes(p)
+
+
+def test_keyed_write_without_conflict_is_persisted_reuse_unknown(provider_module):
+    """`idempotent: True` says a key was used, not whether the row is new."""
+    class Keyed(Client):
+        def remember(self, text, **kw):
+            self.writes.append(("remember", kw.get("metadata", {})))
+            return {"rid": "r", "idempotent": True}
+
+    p = _provider(provider_module, Keyed())
+    _sync(p)
+    assert _outcomes(p).get("sync.user|persisted|keyed-reuse-unknown") == 1
 
 
 def test_delegation_uid_is_stored_when_the_host_provides_one(provider_module):

@@ -3153,24 +3153,35 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._record_success()
         return json.dumps({"edge_id": resp.get("edge_id"), "stored": True})
 
+    #: Engine counters that ``stats`` reports. When the store cannot be reached
+    #: they are ``None`` — an unreachable database is not an empty one.
+    _STATS_FIELDS = (
+        "active_memories",
+        "consolidated_memories",
+        "tombstoned_memories",
+        "edges",
+        "entities",
+        "operations",
+        "open_conflicts",
+        "pending_triggers",
+    )
+
     def _do_stats(self) -> str:
         try:
             resp = self._require_client().stats(namespace=self._namespace)
             self._record_success()
             engine_state = "ok"
         except Exception as e:  # noqa: BLE001 - the counters must stay readable offline
-            resp = {}
+            resp = None
             engine_state = f"unavailable:{type(e).__name__}"
-        payload = {
-            "active_memories": resp.get("active_memories", 0),
-            "consolidated_memories": resp.get("consolidated_memories", 0),
-            "tombstoned_memories": resp.get("tombstoned_memories", 0),
-            "edges": resp.get("edges", 0),
-            "entities": resp.get("entities", 0),
-            "operations": resp.get("operations", 0),
-            "open_conflicts": resp.get("open_conflicts", 0),
-            "pending_triggers": resp.get("pending_triggers", 0),
-        }
+        if resp is None:
+            # A failed read must not be dressed up as a zero. ``None`` says
+            # "unknown"; ``0`` says "there is nothing in the store", and those
+            # two statements lead to different decisions (e.g. "my memory is
+            # empty" vs "my memory is down").
+            payload: dict[str, Any] = {name: None for name in self._STATS_FIELDS}
+        else:
+            payload = {name: resp.get(name, 0) for name in self._STATS_FIELDS}
         with self._outcome_lock:
             outcomes = dict(self._write_outcomes)
             inflight = dict(self._write_inflight)
@@ -5022,13 +5033,20 @@ class YantrikDBMemoryProvider(MemoryProvider):
     def _note_write_result(self, path: str, resp: Any) -> None:
         """Classify a successful write by its flags, not just as "persisted".
 
-        A keyed write can return the existing row (`idempotency_conflict`, or
-        `idempotent` without saying whether the row is new). Three states, because
-        "stored" and "reused" are different facts for a later reader.
+        Three outcomes are distinguishable behind a 200:
+
+        * plain success → ``persisted`` (a row was created);
+        * ``idempotent`` without a conflict → ``persisted|keyed-reuse-unknown``:
+          the key was accepted, but the return value does not say whether the
+          row is new;
+        * ``idempotency_conflict`` → ``failed|conflict``: the engine returns the
+          *existing* rid and refuses the requested content. The write the caller
+          asked for did not happen; reporting it as persisted would make a
+          conflict indistinguishable from a store that accepted the new text.
         """
         if isinstance(resp, dict):
             if resp.get("idempotency_conflict"):
-                self._note_write(path, "persisted", "reused-conflict")
+                self._note_write(path, "failed", "conflict")
                 return
             if resp.get("idempotent"):
                 self._note_write(path, "persisted", "keyed-reuse-unknown")
