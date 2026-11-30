@@ -4035,11 +4035,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
         Called under the file lock, so nothing can repair or replace the file between the
         corruption check and this move.
         """
-        backup = self._recall_feedback_path.with_name(
-            f"{self._recall_feedback_path.name}.corrupt-{int(time.time())}"
-        )
+        path = self._recall_feedback_path
+        if path is None:
+            return False
+        backup = path.with_name(f"{path.name}.corrupt-{int(time.time())}")
         try:
-            os.replace(self._recall_feedback_path, backup)
+            os.replace(path, backup)
         except OSError as e:
             logger.warning(
                 "recall-feedback: damaged sidecar could not be preserved (%s); "
