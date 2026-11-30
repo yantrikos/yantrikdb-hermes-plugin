@@ -3454,6 +3454,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 logger.warning("recall-feedback: lock not acquired; skipping the purge")
                 return
             data, state = self._read_recall_feedback_raw()
+            if state == "unavailable":
+                # A transient read failure is not damage. Skipping the write keeps
+                # the file and its counts; quarantining would reset them.
+                logger.debug("recall-feedback: sidecar temporarily unreadable; skipping the purge")
+                return
             if state == "corrupt" and not self._quarantine_damaged_sidecar():
                 return
             if state == "corrupt":
@@ -4018,22 +4023,42 @@ class YantrikDBMemoryProvider(MemoryProvider):
     # stays small. Fail-soft: any IO error degrades to "no feedback."
 
     _RECALL_FEEDBACK_MAX = 1000
+    # Windows refuses os.replace() while any handle holds the file open, so a
+    # reader (another instance's self-tuning re-rank, or an antivirus holding
+    # the file) makes a writer's atomic replace raise PermissionError. Retrying
+    # briefly keeps the increment; giving up would silently drop it.
+    _RECALL_FEEDBACK_REPLACE_ATTEMPTS = 100
+    _RECALL_FEEDBACK_REPLACE_DELAY = 0.01
 
     def _read_recall_feedback_raw(self) -> tuple[dict[str, dict[str, Any]], str]:
-        """Read the sidecar and say what state it is in: ok | missing | corrupt.
+        """Read the sidecar and say what state it is in: ok | missing | corrupt | unavailable.
 
-        Reading is deliberately separate from acting on it: the caller decides, under the
-        file lock, what to do with a damaged document.
+        ``corrupt`` means the document itself is bad (invalid JSON, or not an object):
+        the caller may quarantine it. ``unavailable`` means the read failed for a
+        transient reason — another writer replacing the file, a lock or an antivirus
+        hold. Quarantining on that would throw away a valid sidecar and reset every
+        count, which is exactly what this code exists to prevent, so the caller skips
+        the write and leaves the file alone.
         """
         path = self._recall_feedback_path
         if path is None or not path.exists():
             return {}, "missing"
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as e:
-            logger.debug("recall-feedback read failed: %s", e)
-            return {}, "corrupt"
-        return (raw if isinstance(raw, dict) else {}), "ok"
+        last: OSError | None = None
+        for attempt in range(5):
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as e:
+                logger.debug("recall-feedback read failed: %s", e)
+                return {}, "corrupt"
+            except OSError as e:
+                # Transient on Windows while a writer replaces the file; a few
+                # short retries ride that window out.
+                last = e
+                time.sleep(0.002 * (attempt + 1))
+                continue
+            return (raw if isinstance(raw, dict) else {}), "ok"
+        logger.debug("recall-feedback unavailable: %s", last)
+        return {}, "unavailable"
 
     def _quarantine_damaged_sidecar(self) -> bool:
         """Move a damaged sidecar aside. False when it cannot be moved — then it must stay.
@@ -4044,7 +4069,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
         path = self._recall_feedback_path
         if path is None:
             return False
-        backup = path.with_name(f"{path.name}.corrupt-{int(time.time())}")
+        # Nanoseconds, not seconds: two quarantines in the same second would
+        # overwrite the first backup, which is the content being preserved.
+        backup = path.with_name(f"{path.name}.corrupt-{time.time_ns()}")
         try:
             os.replace(path, backup)
         except OSError as e:
@@ -4093,13 +4120,33 @@ class YantrikDBMemoryProvider(MemoryProvider):
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
                     handle.write(json.dumps(data))
-                os.replace(tmp_name, self._recall_feedback_path)
+                self._replace_with_retry(tmp_name, self._recall_feedback_path)
             except BaseException:
                 with contextlib.suppress(OSError):
                     os.unlink(tmp_name)
                 raise
         except OSError as e:
-            logger.debug("recall-feedback persist failed: %s", e)
+            # Warning, not debug: this write is lost, and a lost increment in a
+            # self-tuning counter is invisible until someone wonders why a
+            # reinforced memory stopped ranking higher.
+            logger.warning("recall-feedback persist failed: %s", e)
+
+    def _replace_with_retry(self, src: str, dst: Path) -> None:
+        """``os.replace`` with a bounded retry for the Windows sharing window.
+
+        On Windows, replacing a file that another handle has open raises
+        PermissionError — and a reader in the recall path or a second instance
+        can hold it. The document is already fully written to ``src``, so
+        retrying the rename is safe and loses nothing.
+        """
+        for attempt in range(self._RECALL_FEEDBACK_REPLACE_ATTEMPTS):
+            try:
+                os.replace(src, dst)
+                return
+            except PermissionError:
+                if attempt == self._RECALL_FEEDBACK_REPLACE_ATTEMPTS - 1:
+                    raise
+                time.sleep(self._RECALL_FEEDBACK_REPLACE_DELAY)
 
     @contextlib.contextmanager
     def _recall_feedback_file_lock(self, timeout: float | None = None):
@@ -4211,6 +4258,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 )
                 return
             data, state = self._read_recall_feedback_raw()
+            if state == "unavailable":
+                # Transient read failure (another writer replacing the file, a
+                # sharing violation): skip this increment and keep the file.
+                logger.debug(
+                    "recall-feedback: sidecar temporarily unreadable; skipping this increment"
+                )
+                return
             if state == "corrupt" and not self._quarantine_damaged_sidecar():
                 # Preserving the damaged document beats recording this increment.
                 return
