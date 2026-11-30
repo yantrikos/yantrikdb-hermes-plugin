@@ -137,6 +137,30 @@ A relaxed number is computed next to the strict one and is *never* the reported
 figure: containment is allowed only for `location.*` and `work.employer`, and
 only when the extra tokens are a known administrative or legal suffix.
 
+### Blinded holdout v2 (independent author, disjoint from v1, first untuned run)
+
+60 sentences with modality / correction / tense / speaker annotated:
+
+| Arm | P | R | de F1 | en F1 | mix F1 |
+|---|---|---|---|---|---|
+| plugin `extractor.py` (legacy) | 1.000 | 0.171 | 0.222 | 0.400 | 0.333 |
+| `yantrik-extractor-de` | 1.000 | 0.146 | 0.316 | 0.316 | 0.000 |
+| this module | **0.688** | **0.268** | 0.455 | 0.364 | 0.500 |
+
+This is the number that matters, and it is worse than v1. Diagnosis (aggregate
+only, no tuning on this set):
+
+* **all five false positives fall on positive cases** — the extractor found
+  something for those sentences but not the annotated fact. Zero false positives
+  on the 24 negatives: the guards hold.
+* recall loss concentrates in **prepositional value boundaries**:
+  `work.employer` 8 misses, `location.residence` 5, `location.origin` 5,
+  `identity.name` 3. Unseen phrasings ("I'm based in", "ich bin tätig bei")
+  do not match the anchored verb forms; the slot vocabulary is not the problem.
+
+Conclusion: opt-in is the right default, and the next work is boundary recall,
+validated on a *third* unseen set — not on this one.
+
 ### Dimension accuracy (dev set, only where annotated)
 
 | Dimension | n | accuracy |
