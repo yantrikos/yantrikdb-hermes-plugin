@@ -105,3 +105,39 @@ def test_tool_and_prefetch_agree_on_candidates(provider_module):
 
     assert "unconfirmed extracted claim" not in tool_out
     assert "unconfirmed extracted claim" not in block
+
+
+def test_prefetch_overfetches_before_filtering(provider_module):
+    """Filtering after a 5-row fetch can empty the block the tool would fill.
+
+    The tool asks for top_k * 2 when it is going to drop candidates. With five
+    extracted candidates outscoring one canonical memory, a 5-row prefetch saw
+    only candidates, filtered all five away, and rendered nothing — for the
+    same query the tool answered with the canonical memory.
+    """
+    cands = [{"rid": f"x{i}", "text": f"candidate {i}", "score": 0.99 - i / 100,
+              "metadata": {"source": "extracted"}} for i in range(5)]
+    canon = {"rid": "r1", "text": "canonical memory", "score": 0.9,
+             "metadata": {"source": "hermes"}}
+    client = Recorder(results=cands + [canon])
+    p = _provider(provider_module, client)
+    p._config.recall_includes_candidates = False
+
+    p.queue_prefetch("q", session_id="s1")
+    p._prefetch_thread.join(10)
+    block = p.prefetch("q", session_id="s1")
+
+    assert "canonical memory" in block, block
+    assert client.calls[0]["top_k"] == 10, client.calls
+
+
+def test_prefetch_fetches_five_when_candidates_are_admitted(provider_module):
+    """No over-fetch when nothing will be dropped: the width follows the filter."""
+    client = Recorder()
+    p = _provider(provider_module, client)
+    p._config.recall_includes_candidates = True
+
+    p.queue_prefetch("q", session_id="s1")
+    p._prefetch_thread.join(10)
+
+    assert client.calls[0]["top_k"] == 5, client.calls
