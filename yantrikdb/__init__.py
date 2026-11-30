@@ -40,6 +40,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -3443,7 +3444,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
     def _purge_recall_feedback(self, rid: str) -> None:
         if self._recall_feedback_path is None or not rid:
             return
-        with self._recall_feedback_lock:
+        # Same two guards as _bump_recall_feedback: the purge is also a read-modify-write.
+        with self._recall_feedback_lock, self._recall_feedback_file_lock():
             data = self._load_recall_feedback()
             if rid in data:
                 data.pop(rid, None)
@@ -4019,6 +4021,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
         except (OSError, json.JSONDecodeError) as e:
             # A torn write must not silently reset the whole sidecar: keep the file for
             # inspection and say so at warning level once.
+            # Remember that the file on disk is damaged: the next write must move it
+            # aside instead of overwriting evidence of the loss.
+            self._recall_feedback_corrupt = True
             if not getattr(self, "_recall_feedback_corrupt_warned", False):
                 self._recall_feedback_corrupt_warned = True
                 logger.warning(
@@ -4043,15 +4048,37 @@ class YantrikDBMemoryProvider(MemoryProvider):
             )
             data = dict(ordered[: self._RECALL_FEEDBACK_MAX])
         try:
-            self._recall_feedback_path.parent.mkdir(parents=True, exist_ok=True)
-            # Atomic replace: a reader (or a crash) never sees a half-written document.
-            # The old plain write_text could leave invalid JSON, which _load turned into
-            # an empty sidecar — a silent total loss of every count.
-            tmp = self._recall_feedback_path.with_name(
-                self._recall_feedback_path.name + ".tmp"
+            parent = self._recall_feedback_path.parent
+            parent.mkdir(parents=True, exist_ok=True)
+            if getattr(self, "_recall_feedback_corrupt", False):
+                # Do not overwrite a damaged sidecar: keep it for inspection, then start
+                # a fresh one. Without this the next bump silently replaced the evidence.
+                backup = self._recall_feedback_path.with_name(
+                    f"{self._recall_feedback_path.name}.corrupt-{int(time.time())}"
+                )
+                try:
+                    os.replace(self._recall_feedback_path, backup)
+                    logger.warning(
+                        "recall-feedback: damaged sidecar moved to %s before rewriting",
+                        backup,
+                    )
+                except OSError as move_error:
+                    logger.debug("recall-feedback: could not move damaged file: %s", move_error)
+                self._recall_feedback_corrupt = False
+            # Atomic replace, unique temp name: a reader (or a crash) never sees a
+            # half-written document, and two writers without fcntl cannot collide on the
+            # temp file itself.
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(parent), prefix=self._recall_feedback_path.name + ".", suffix=".tmp"
             )
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            os.replace(tmp, self._recall_feedback_path)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(data))
+                os.replace(tmp_name, self._recall_feedback_path)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_name)
+                raise
         except OSError as e:
             logger.debug("recall-feedback persist failed: %s", e)
 

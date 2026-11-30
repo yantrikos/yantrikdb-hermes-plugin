@@ -86,3 +86,29 @@ def test_second_process_view_sees_a_complete_document(provider_module, tmp_path)
     stop.set()
     t.join(5)
     assert not errors, f"reader saw invalid JSON {len(errors)}×"
+
+
+def test_a_damaged_file_is_not_overwritten_by_the_next_write(provider_module, tmp_path):
+    """Loading a damaged sidecar reports it; the next bump must keep the evidence."""
+    path = tmp_path / "yantrikdb-recall-feedback.json"
+    path.write_text('{"rid-1": {"surfaced": 3, "reinfor')
+    p = _provider(provider_module, path)
+
+    assert p._load_recall_feedback() == {}          # reported, empty result
+    p._bump_recall_feedback(["rid-2"], "surfaced")  # now write
+
+    backups = list(tmp_path.glob("*.corrupt-*"))
+    assert backups, "the damaged file was overwritten instead of set aside"
+    assert "rid-1" in backups[0].read_text(), "backup lost the damaged bytes"
+    written = json.loads(path.read_text())
+    assert written["rid-2"]["surfaced"] == 1
+
+
+def test_purge_uses_the_file_lock_and_keeps_the_document_valid(provider_module, tmp_path):
+    path = tmp_path / "yantrikdb-recall-feedback.json"
+    a = _provider(provider_module, path)
+    b = _provider(provider_module, path)
+    a._bump_recall_feedback(["keep", "drop"], "surfaced")
+    b._purge_recall_feedback("drop")
+    data = json.loads(path.read_text())
+    assert "drop" not in data and "keep" in data
