@@ -382,11 +382,6 @@ class YantrikDBConfig:
     # ``auto`` = per-sentence identification; or a comma list of ISO codes
     # ("de,en") to force routing for a known user profile.
     extraction_languages: str = "auto"
-    # ``structural`` = suppress only a *same-session* repeat of the same fact;
-    # a cross-session repeat is written as supporting evidence. Default ``off``
-    # until the isolation and evidence contracts are proven. See
-    # extraction/dedup.py for what the cache does and does not guarantee.
-    extraction_dedup: str = "off"
     # ``asserted`` = only write facts stated as true; ``all`` = also write
     # uncertain/reported/hypothetical candidates, tagged with their modality.
     extraction_write_modality: str = "asserted"
@@ -668,10 +663,6 @@ class YantrikDBConfig:
             ),
             extraction_languages=(
                 _profile_env("YANTRIKDB_EXTRACTION_LANGUAGES", "auto").strip() or "auto"
-            ),
-            extraction_dedup=(
-                _profile_env("YANTRIKDB_EXTRACTION_DEDUP", "off").strip().lower()
-                or "off"
             ),
             extraction_write_modality=(
                 _profile_env("YANTRIKDB_EXTRACTION_WRITE_MODALITY", "asserted")

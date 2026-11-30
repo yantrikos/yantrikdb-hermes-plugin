@@ -16,7 +16,6 @@ package has no dependencies outside the standard library.
 from __future__ import annotations
 
 from .claims import claims_for, to_claim
-from .dedup import ConfirmationCache, Decision, FactKey, FactLedger, normalize_value
 from .model import (
     FactCandidate,
     MODALITY_ASSERTED,
@@ -31,11 +30,7 @@ from .pipeline import extract
 from .registry import all_packs, get as get_pack, register, supported
 
 __all__ = [
-    "ConfirmationCache",
-    "Decision",
     "FactCandidate",
-    "FactKey",
-    "FactLedger",
     "SlotMatch",
     "MODALITY_ASSERTED",
     "MODALITY_HYPOTHETICAL",
@@ -48,7 +43,6 @@ __all__ = [
     "to_claim",
     "extract",
     "get_pack",
-    "normalize_value",
     "register",
     "supported",
 ]

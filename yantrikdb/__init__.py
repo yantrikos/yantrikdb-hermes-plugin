@@ -1562,11 +1562,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._breaker_open_until: float = 0.0
         self._breaker_lock = threading.Lock()
 
-        # v0.5.1 — process-local fact ledger for the extraction write path.
-        # It answers "have I already written this slot+value?" so a repeated
-        # fact is a confirmation, not a second memory. In-memory by design;
-        # see yantrikdb/extraction/dedup.py for what it does *not* guarantee.
-        self._fact_ledger = None          # imported lazily on first use
+        # Extraction decisions that end in no write (modality gate today).
+        # Duplicate detection is intentionally NOT here: it needs a stable
+        # event id and namespace-scoped identity, which is a separate contract.
         self._extraction_skips: dict[str, int] = {}
 
         # v0.4.17+ — path to the cross-session "recently defined skills"
@@ -2578,11 +2576,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
 
         * **modality** — an uncertain or reported claim is not a fact; under the
           default ``asserted`` setting it is discarded with that reason;
-        * **duplicate** — a fact already in the process ledger is not written
-          again: the same session is ``discarded(repeat)``, another session is
-          ``discarded(confirm)`` (an independent confirmation, not a duplicate);
-        * **supersede** — a corrected value for a known slot is written and
-          tagged, never merged away.
+        Duplicate detection is deliberately absent: the same session is not the
+        same event, and without a stable event id a suppression would be a
+        guess (see the evidence-contract issue). Every candidate that passes the
+        modality gate is written.
         """
         if self._client is None or self._config is None:
             return
@@ -2595,7 +2592,6 @@ class YantrikDBMemoryProvider(MemoryProvider):
         if not candidates:
             return
         write_modality = getattr(cfg, "extraction_write_modality", "asserted")
-        dedup_mode = (getattr(cfg, "extraction_dedup", "off") or "off").lower()
         for c in candidates:
             slot = getattr(c, "slot", "") or ""
             value = getattr(c, "value", "") or ""
@@ -2603,35 +2599,6 @@ class YantrikDBMemoryProvider(MemoryProvider):
             if write_modality == "asserted" and modality != "asserted":
                 self._extraction_note("discarded", f"modality-{modality}")
                 continue
-            key = None
-            if dedup_mode == "structural" and slot and value:
-                from .extraction.dedup import ConfirmationCache, FactKey
-                if self._fact_ledger is None:
-                    self._fact_ledger = ConfirmationCache()
-                key = FactKey.of(
-                    slot=slot, value=value, polarity=getattr(c, "polarity", 1),
-                    namespace=namespace, subject=speaker,
-                )
-                decision = self._fact_ledger.decide(
-                    key, session_id=snapshot_sid,
-                    correction=bool(getattr(c, "correction", False)),
-                )
-                if decision == "repeat":
-                    # Same session, same fact, same event shape: the same event
-                    # arriving twice. Suppress and count; nothing is lost.
-                    self._extraction_note("discarded", "repeat")
-                    self._fact_ledger.remember(key, rid=None, session_id=snapshot_sid)
-                    continue
-                if decision == "support":
-                    # Another session asserting the same fact is new evidence,
-                    # not a duplicate. Write it and point at what it confirms.
-                    confirmed = self._fact_ledger.rid_for(key)
-                    if confirmed:
-                        c.metadata["confirmation_of"] = confirmed
-                    c.metadata.setdefault("evidence", "support")
-                if decision == "supersede":
-                    c.metadata["supersedes_slot"] = slot
-                    c.metadata.setdefault("evidence", "correction")
             try:
                 meta = {
                     "session_id": snapshot_sid,
@@ -2654,9 +2621,6 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     importance=cfg.extraction_certainty,
                     metadata=meta,
                 )
-                if key is not None:
-                    rid = resp.get("rid") if isinstance(resp, dict) else None
-                    self._fact_ledger.remember(key, rid=rid, session_id=snapshot_sid)
             except YantrikDBClientError as e:
                 logger.debug(
                     "YantrikDB extraction candidate rejected (%s): %s",

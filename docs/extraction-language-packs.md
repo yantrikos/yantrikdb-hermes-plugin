@@ -75,18 +75,21 @@ assessments: *"ich wohne nicht in Berlin, sondern in Potsdam"*.
 
 ## What this is not: no second memory
 
-The durable carriers stay in the engine.
+**Duplicate detection was removed from this PR.** A review of the diff found
+three defects that are properties of the idea, not of the implementation:
 
-| Question | Carrier |
-|---|---|
-| "Have I just written this?" | `ConfirmationCache` — bounded, in-process, lost on restart |
-| "Is this fact in the store?" | engine `claims` (`attach_claims` / `get_claims`) |
-| "Did an independent source confirm it?" | a second memory asserting the claim, with its provenance |
-| "Does this supersede an earlier value?" | `correct` / `supersedes` / conflicts |
+* a session is not an event — without a stable event id, "seen in this session"
+  cannot distinguish a replay from a genuine second assertion;
+* a fact key without namespace and subject merges different users;
+* a cache that cannot be scoped cannot be made correct by patching its callers.
 
-`dedup.py` is named **cache**, not ledger, on purpose: a miss after a restart is
-expected, and no caller may read a miss as "this fact is new in the store". The
-only thing it decides is whether a candidate is written **now**.
+The extractor stays a **pure function**: text in, candidates out, no state. What
+happens with a candidate is the caller's decision, and durable identity belongs
+to the engine's claims, `correct`/`supersedes` and conflict machinery.
+`claims.py` is the prepared bridge: it maps a candidate onto `attach_claims`'
+vocabulary and fails loudly when the object is not verbatim in the memory text.
+The evidence-contract work (event identity, namespace-scoped fact identity,
+claims as the carrier) is tracked separately.
 
 ## Configuration
 
@@ -94,11 +97,10 @@ only thing it decides is whether a candidate is written **now**.
 |---|---|---|
 | `extraction_pipeline` | `legacy` | **opt-in**: `packs` enables this module |
 | `extraction_languages` | `auto` | per-sentence identification, or `de,en` to force |
-| `extraction_dedup` | `off` | **opt-in** `structural`: suppress a same-session repeat |
 | `extraction_write_modality` | `asserted` | only stated-as-true facts are written |
 
-Both the pipeline and the dedup gate are **opt-in** until the evidence and
-isolation contracts below are measured on an unseen blinded holdout. The default
+The pipeline is **opt-in** until its contracts are measured on unseen blinded
+holdouts. Duplicate detection is **not part of this module** (see below). The default
 install behaves exactly as before; the legacy module is untouched.
 
 ## Measurements
@@ -192,6 +194,41 @@ Seven findings from the review of the draft, all addressed:
 | `run_vela` re-imported per sentence | loaded once; initialisation (≈11.9 ms) reported separately from per-sentence latency |
 | `_values_match` used substring matching everywhere | strict by default; documented tolerance only for place/organisation suffixes, reported separately |
 | only slot/value/polarity measured | modality, correction, tense and speaker are scored wherever the case annotates them |
+
+## Tier comparison: what does a better tier actually buy?
+
+Same holdout, same scorer, three arms (`benchmarks/extraction/tiers.py`). Ten
+sentences of holdout v2 with the LLM arm, because a batched provider call is the
+unit that can be measured honestly:
+
+| Tier | P | R | latency | dependencies |
+|---|---|---|---|---|
+| `legacy` (English regexes) | — | 0.00 | 0.006 ms/sentence | none |
+| `lexical` (char-3gram similarity vs. templates + generic NP rule) | 0.00 | 0.00 | 0.18 ms/sentence | **none** (pure Python) |
+| `packs` (anchored patterns) | 0.750 | 0.273 | 0.03 ms/sentence | none |
+| `llm` (one batched call, 10 sentences, deepseek-v4.1-flash) | **1.000** | **1.000** | **2.6 s/sentence** (25.6 s total) | provider + network + per-token cost |
+
+Reading it:
+
+* **More rules are not the answer.** The packs' misses are phrase inventory, and
+  every added shape moves the boundary by one sentence.
+* **Vector similarity without a model is not a middle step.** It scored zero:
+  slot *classification* was never the bottleneck (the value boundary is), and
+  char-n-grams do not encode "the phrase after a preposition is a place".
+* **The LLM tier solves the holdout** (11/11 facts on those ten sentences) at
+  ~2.6 s/sentence and per-token cost. That is 80 000× the cheap tier's latency —
+  which is exactly why the architecture must be tiered rather than replaced:
+  cheap for every turn, LLM for explicit "remember this" flows or background work.
+* **A real embedding tier is unmeasured**, and saying so is the honest position:
+  it needs a model dependency (numpy + ONNX/torch + weights, hundreds of MB) and
+  no such model is installed on this host. The harness has the arm reserved; the
+  number is missing, not the design.
+
+Cost of the LLM arm, measured and estimated separately: latency **measured**
+(2.6 s/sentence), token usage **not** measured (the CLI does not report usage) —
+from prompt/output size it is on the order of a few hundred tokens per batch,
+which at current provider prices is fractions of a cent per batch. Any claim
+below that is an estimate, not a measurement.
 
 ## Known limits
 
