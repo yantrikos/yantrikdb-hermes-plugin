@@ -4439,10 +4439,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 stats.get("conflicts_found"),
                 stats.get("duration_ms"),
             )
-        except YantrikDBError as e:
+        except YantrikDBError as first_error:
             # Bounded retry for transient engine errors (busy, lock, IO). Two extra
             # attempts with backoff, then the failure is recorded and the cadence
             # slot is released so a later turn can try again.
+            error: Exception | None = first_error
             for delay in _MAINTENANCE_RETRY_DELAYS:
                 time.sleep(delay)
                 try:
@@ -4450,10 +4451,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         run_pattern_mining=False,
                         run_personality=False,
                     )
+                    error = None
                     break
                 except YantrikDBError as retry_error:
-                    e = retry_error
-            else:
+                    error = retry_error
+            if error is not None:
                 self._maintenance_failures += 1
                 if not self._maintenance_failure_warned:
                     self._maintenance_failure_warned = True
@@ -4461,10 +4463,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         "YantrikDB %s think failed after %d attempts: %s — self-maintenance "
                         "(consolidation, conflict scan, triggers) is not running. "
                         "Further failures log at DEBUG.",
-                        reason, 1 + len(_MAINTENANCE_RETRY_DELAYS), e,
+                        reason, 1 + len(_MAINTENANCE_RETRY_DELAYS), error,
                     )
                 else:
-                    logger.debug("YantrikDB %s think failed: %s", reason, e)
+                    logger.debug("YantrikDB %s think failed: %s", reason, error)
                 return False
         finally:
             self._maintenance_lock.release()
