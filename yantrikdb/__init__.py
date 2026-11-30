@@ -4051,8 +4051,25 @@ class YantrikDBMemoryProvider(MemoryProvider):
             parent = self._recall_feedback_path.parent
             parent.mkdir(parents=True, exist_ok=True)
             if getattr(self, "_recall_feedback_corrupt", False):
-                # Do not overwrite a damaged sidecar: keep it for inspection, then start
-                # a fresh one. Without this the next bump silently replaced the evidence.
+                # The file was unreadable when this provider loaded it. Two things can have
+                # happened since:
+                #   (a) another process repaired it — then the disk copy is authoritative
+                #       and this write would destroy the repair, so it is skipped;
+                #   (b) it is still damaged — keep it for inspection, then start fresh.
+                repaired = False
+                try:
+                    raw = json.loads(self._recall_feedback_path.read_text(encoding="utf-8"))
+                    repaired = isinstance(raw, dict)
+                except (OSError, json.JSONDecodeError):
+                    repaired = False
+                if repaired:
+                    logger.warning(
+                        "recall-feedback: sidecar was repaired by another writer while this "
+                        "provider held a damaged view — skipping this write instead of "
+                        "overwriting the repair"
+                    )
+                    self._recall_feedback_corrupt = False
+                    return
                 backup = self._recall_feedback_path.with_name(
                     f"{self._recall_feedback_path.name}.corrupt-{int(time.time())}"
                 )
@@ -4063,7 +4080,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         backup,
                     )
                 except OSError as move_error:
-                    logger.debug("recall-feedback: could not move damaged file: %s", move_error)
+                    # The filesystem refused the move (permissions, immutable, another
+                    # mount). The write below still replaces the file atomically; the only
+                    # thing lost is the damaged copy, which is logged here.
+                    logger.warning(
+                        "recall-feedback: could not preserve the damaged sidecar (%s); "
+                        "it will be replaced",
+                        move_error,
+                    )
                 self._recall_feedback_corrupt = False
             # Atomic replace, unique temp name: a reader (or a crash) never sees a
             # half-written document, and two writers without fcntl cannot collide on the
