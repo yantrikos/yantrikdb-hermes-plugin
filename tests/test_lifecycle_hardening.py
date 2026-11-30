@@ -76,8 +76,7 @@ def _pass_is_due(p):
     p._turn_number, p._last_maintenance_turn, p._last_maintenance_at = 5, -100, 0.0
 
 
-def test_permanent_error_is_not_retried(make, provider_module, monkeypatch):
-    monkeypatch.setattr(provider_module, "_MAINTENANCE_RETRY_DELAYS", (0.0, 0.0, 0.0))
+def test_permanent_error_is_not_retried(make):
     p, c = make()
     c.think_error = _err(p, "YantrikDBClientError")   # permanent: retrying cannot help
     assert p._run_maintenance(reason="probe") is False
