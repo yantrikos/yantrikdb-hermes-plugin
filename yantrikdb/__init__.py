@@ -4164,7 +4164,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         import msvcrt
 
                         handle.seek(0)
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        # msvcrt exists only on Windows; static checkers on Linux cannot
+                        # see its attributes. Absence is handled by the probe above.
+                        msvcrt.locking(  # type: ignore[attr-defined]
+                            handle.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
                     acquired = True
                     break
                 except OSError:
@@ -4183,7 +4186,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         import msvcrt
 
                         handle.seek(0)
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                        msvcrt.locking(  # type: ignore[attr-defined]
+                            handle.fileno(), msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
                 except OSError as e:  # pragma: no cover - unlock failure
                     logger.debug("recall-feedback: unlock failed: %s", e)
             handle.close()

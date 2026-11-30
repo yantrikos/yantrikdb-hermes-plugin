@@ -115,7 +115,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies
-        run: python -m pip install --upgrade pip pytest
+        run: python -m pip install --upgrade pip pytest requests
       - name: Run the sidecar tests
         run: python -m pytest tests/test_recall_feedback_sidecar.py -q
 
