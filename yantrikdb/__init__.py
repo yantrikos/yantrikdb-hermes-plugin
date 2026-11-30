@@ -2532,9 +2532,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
     ) -> None:
         """Append the user + assistant turns to the engine ring buffer.
 
-        Fail-soft. On the first ``AttributeError`` (engine too old) or a
-        404 in HTTP mode, sets ``_conversation_buffer_unavailable`` so we
-        stop retrying every turn.
+        Fail-soft by classification. A 404, or a client that has no
+        ``record_turn`` at all, sets ``_conversation_buffer_unavailable`` so
+        we stop retrying every turn. Both shipped backends define
+        ``record_turn``, so the missing-method probe fires only for a
+        non-standard backend. A 5xx, a transient error, or an
+        ``AttributeError`` raised *inside* ``record_turn`` never latches:
+        they are logged and the next turn tries again.
         """
         if self._client is None or self._config is None:
             return

@@ -1284,9 +1284,9 @@ class EmbeddedYantrikDBClient:
                 content,
                 max_turns=int(max_turns),
             )
-        except AttributeError:
-            raise
         except Exception as e:
+            # Includes AttributeError from inside the engine: it is mapped like
+            # every other failure, not treated as a missing capability.
             raise _map_engine_error("record_turn", e) from e
         return {"recorded": True, "role": role}
 

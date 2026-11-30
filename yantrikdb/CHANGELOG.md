@@ -3,6 +3,20 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [Unreleased] — write-path liveness
+
+### Fixed — #126
+
+- **A 5xx or transient `record_turn` failure no longer disables the
+  conversation buffer for the rest of the process.** One bad minute used to
+  silence every later turn until a restart. The buffer now retries on the
+  next turn.
+- Only a 404, or a backend that genuinely has no `record_turn`, latches the
+  buffer off; both shipped backends define the method, so that probe fires
+  only for a non-standard backend.
+- An `AttributeError` raised inside `record_turn` is mapped like any other
+  engine failure instead of being read as a missing capability.
+
 ## [0.31.0] — 2026-12-02 — engine 0.26.x
 
 ### Engine 0.26.x admitted
