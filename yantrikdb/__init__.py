@@ -1543,7 +1543,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._hermes_home: Path | None = None
         # v0.12 — periodic maintenance for sessions that rarely end.
         self._last_maintenance_turn: int = 0
-        self._last_maintenance_at: float = 0.0
+        # None = "no pass in this process yet". 0.0 would be a *timestamp* in
+        # the monotonic domain, and that clock's reference point is undefined
+        # (time.monotonic docs: "only the difference between the results of two
+        # calls is valid"). On a host booted less than the minimum interval ago
+        # — a CI runner, a fresh VM, a container with its own clock origin —
+        # `now - 0.0 < interval` reads "never ran" as "ran seconds ago".
+        self._last_maintenance_at: float | None = None
         self._maintenance_thread: threading.Thread | None = None
         # issue #87 — the FIRST maintenance failure is reported at WARNING,
         # later ones at DEBUG. Self-maintenance runs unattended, so a purely
@@ -4684,7 +4690,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
         if self._turn_number - self._last_maintenance_turn < cadence:
             return
         now = time.monotonic()
-        if now - self._last_maintenance_at < cfg.maintenance_min_interval_seconds:
+        # The interval throttles *between* passes. A first pass has no
+        # predecessor to measure a gap against, so it must not be compared
+        # with a placeholder timestamp.
+        if (
+            self._last_maintenance_at is not None
+            and now - self._last_maintenance_at < cfg.maintenance_min_interval_seconds
+        ):
             return
         if self._breaker_open():
             return
