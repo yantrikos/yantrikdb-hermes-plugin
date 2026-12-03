@@ -3,6 +3,33 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [Unreleased] — write outcomes
+
+### Added — #127
+
+- **Five write-outcome counters per path, readable from `yantrikdb_stats`.**
+  Each path that writes (`turn`, `user-memory`, `delegation`, …) records one
+  of `started`, `persisted`, `discarded`, `failed`, `unknown`, with a short
+  reason suffix where one exists (`delegation|discarded|disabled`). They are
+  counters only: no content, no identifiers, and they live in this process, so
+  they say nothing about writes lost when the process died.
+- **`write_inflight`** is the gauge behind `started`: a path appears only while
+  a write it started has not settled, and the entry disappears when it reaches
+  zero. A gate discard never had a `started`, so it does not decrement the
+  gauge of a write that is still running.
+- **`sync_turn(messages=…)`** accepts the turn's transcript slice and stores
+  each message's `message_uid` with the memory it belongs to. The uid of the
+  current event is used, never an older message's.
+
+### Changed — #127
+
+- **`yantrikdb_stats` now carries `engine`**: `ok`, or
+  `unavailable:<ExceptionType>` when the engine could not be read.
+- **A failed stats read reports `null`, not `0`.** Every counter is then
+  `None`, because “unknown” and “the store is empty” lead to different
+  decisions. `write_outcomes` and `write_inflight` are omitted while empty
+  instead of appearing as `{}`.
+
 ## [Unreleased] — write-path liveness
 
 ### Fixed — #126
