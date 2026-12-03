@@ -2536,13 +2536,25 @@ class YantrikDBMemoryProvider(MemoryProvider):
     ) -> None:
         """Append the user + assistant turns to the engine ring buffer.
 
-        Fail-soft. On the first ``AttributeError`` (engine too old) or a
-        404 in HTTP mode, sets ``_conversation_buffer_unavailable`` so we
-        stop retrying every turn.
+        Fail-soft by classification. A 404, or a client that has no
+        ``record_turn`` at all, sets ``_conversation_buffer_unavailable`` so
+        we stop retrying every turn. Both shipped backends define
+        ``record_turn``, so the missing-method probe fires only for a
+        non-standard backend. A 5xx, a transient error, or an
+        ``AttributeError`` raised *inside* ``record_turn`` never latches:
+        they are logged and the next turn tries again.
         """
         if self._client is None or self._config is None:
             return
         if self._conversation_buffer_unavailable:
+            return
+        # Capability probe, not an exception ladder: an AttributeError raised *inside*
+        # record_turn (a bug in that path) is not evidence that the method is missing.
+        if not hasattr(self._client, "record_turn"):
+            self._conversation_buffer_unavailable = True
+            logger.info(
+                "YantrikDB conversation buffer unavailable (client has no record_turn) — disabling.",
+            )
             return
         max_turns = self._config.conversation_buffer_max_turns
         for role, content in (("user", user_content),
@@ -2553,12 +2565,27 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 self._client.record_turn(
                     role, content, namespace=namespace, max_turns=max_turns,
                 )
-            except (AttributeError, YantrikDBServerError):
-                self._conversation_buffer_unavailable = True
-                logger.info(
-                    "YantrikDB conversation buffer unavailable "
-                    "(needs yantrikdb>=0.9.0 / server endpoint) — disabling.",
-                )
+            except AttributeError as e:
+                # Raised from inside a method that exists: a defect in that path, not a
+                # missing capability. Do not latch on it.
+                logger.debug("YantrikDB record_turn raised AttributeError internally: %s", e)
+                return
+            except YantrikDBClientError as e:
+                if getattr(e, "status", None) == 404:
+                    # Endpoint missing on this server: same as a missing method.
+                    self._conversation_buffer_unavailable = True
+                    logger.info(
+                        "YantrikDB conversation buffer unavailable "
+                        "(server has no conversation endpoint) — disabling.",
+                    )
+                    return
+                logger.debug("YantrikDB record_turn rejected: %s", e)
+                return
+            except (YantrikDBServerError, YantrikDBTransientError) as e:
+                # A 5xx or a transient failure is NOT a missing capability. The previous
+                # code latched the buffer off for the whole process after a single such
+                # error, so one bad minute silenced the buffer until the next restart.
+                logger.debug("YantrikDB record_turn failed, will retry next turn: %s", e)
                 return
             except YantrikDBError as e:
                 logger.debug("YantrikDB record_turn failed: %s", e)
