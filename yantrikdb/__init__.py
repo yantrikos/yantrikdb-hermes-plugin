@@ -1558,6 +1558,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._hermes_home: Path | None = None
         # v0.12 — periodic maintenance for sessions that rarely end.
         self._last_maintenance_turn: int = 0
+        # The marker above is reset by `initialize()`, but a pass that is still
+        # running belongs to the session that started it. A generation counter
+        # lets the pass tell "the marker is still mine" from "a newer session
+        # has reset it", which a value comparison alone cannot: the new session
+        # can hold the same number again after a few turns.
+        self._session_generation: int = 0
         # None = "no pass in this process yet". 0.0 would be a *timestamp* in
         # the monotonic domain, and that clock's reference point is undefined
         # (time.monotonic docs: "only the difference between the results of two
@@ -1890,6 +1896,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # floor in the same monotonic domain and must keep suppressing bursts
         # across session boundaries.
         self._last_maintenance_turn = 0
+        # A running pass from the previous session must not write its stale
+        # marker back; see the restore site in `_maybe_run_periodic_maintenance`.
+        self._session_generation = getattr(self, "_session_generation", 0) + 1
         # A new session is a new observation window: report each skip reason
         # once per session, not once per process.
         self._maintenance_state = "idle"
@@ -5088,7 +5097,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # before a slow pass finishes, and consolidating twice concurrently
         # would have both passes fighting over the same records.
         prev_turn = self._last_maintenance_turn
-        self._last_maintenance_turn = self._turn_number
+        claimed_turn = self._turn_number
+        claimed_generation = getattr(self, "_session_generation", 0)
+        self._last_maintenance_turn = claimed_turn
         self._last_maintenance_at = now
         self._maintenance_state = "running"
 
@@ -5110,12 +5121,29 @@ class YantrikDBMemoryProvider(MemoryProvider):
             # The slot was claimed before the pass started, so a failed pass
             # would otherwise look like a completed one to the next turn. Give
             # the turn slot back; the wall-clock floor keeps retries throttled.
-            self._last_maintenance_turn = prev_turn
-            logger.warning(
-                "YantrikDB periodic maintenance did not complete — turn slot released, "
-                "next attempt bound by the %ss minimum interval",
-                cfg.maintenance_min_interval_seconds,
-            )
+            #
+            # Only if the marker is still the one this pass claimed. A pass can
+            # outlive its session: `initialize()` resets the marker to 0 for the
+            # new session, and writing `prev_turn` back afterwards would hand
+            # that session a stale cadence position — the exact symptom #134
+            # fixed. The generation check is needed on its own, because the new
+            # session can hold the same number again after a few turns.
+            if (
+                getattr(self, "_session_generation", 0) == claimed_generation
+                and self._last_maintenance_turn == claimed_turn
+            ):
+                self._last_maintenance_turn = prev_turn
+                logger.warning(
+                    "YantrikDB periodic maintenance did not complete — turn slot released, "
+                    "next attempt bound by the %ss minimum interval",
+                    cfg.maintenance_min_interval_seconds,
+                )
+            else:
+                logger.debug(
+                    "YantrikDB periodic maintenance did not complete — marker belongs to a "
+                    "newer session; left at %s (claimed %s in generation %s)",
+                    self._last_maintenance_turn, claimed_turn, claimed_generation,
+                )
 
         self._maintenance_thread = threading.Thread(
             target=_run, daemon=True, name="yantrikdb-maintenance",

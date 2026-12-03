@@ -13,6 +13,7 @@ failed, plus `_maintenance_skip_reason` naming the gate.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -131,3 +132,75 @@ def test_failure_state_survives_into_the_next_turn(provider_module, mock_client,
     _tick(p, CADENCE + 1)
     assert p._maintenance_state == "skipped"
     assert p._maintenance_skip_reason == "min_interval"
+
+
+def _blocked_failing_pass(p, turn: int = CADENCE):
+    """Start a pass that fails only once the test lets it finish."""
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_failure(reason):
+        started.set()
+        assert release.wait(5), "the test never released the pass"
+        return False
+
+    p._run_maintenance = slow_failure
+    # A previous pass that succeeded: without one, `prev_turn` is 0 and a stale
+    # restore is indistinguishable from the reset it overwrites.
+    p._last_maintenance_turn = turn - CADENCE
+    p._turn_number = turn
+    p._maybe_run_periodic_maintenance()
+    assert started.wait(2), "the pass never started"
+    return release
+
+
+def _new_session(p, provider_module, mock_client, home):
+    with patch.object(provider_module, "make_backend", return_value=mock_client):
+        p.initialize(
+            "s2", agent_workspace="ws", agent_identity="coder",
+            platform="cli", hermes_home=str(home),
+        )
+
+
+def test_a_failed_pass_does_not_restore_a_reset_marker(provider_module, mock_client, monkeypatch, tmp_path):
+    """The pass can outlive its session; the new session's reset must win.
+
+    `initialize()` resets `_last_maintenance_turn` to 0 (#134). A pass from the
+    previous session that fails afterwards used to write `prev_turn` back, so
+    the new session started at a stale cadence position and its periodic pass
+    stayed blocked for the rest of the process — exactly the symptom #134 fixed.
+    Measured on the seven-PR merge: the marker read 110 after the reset to 0.
+    """
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    _open_floor(p)
+    release = _blocked_failing_pass(p, turn=2 * CADENCE)
+
+    _new_session(p, provider_module, mock_client, tmp_path)
+    assert p._last_maintenance_turn == 0, "initialize() did not reset the marker"
+
+    release.set()
+    p._maintenance_thread.join(timeout=2)
+
+    assert p._maintenance_state == "failed"
+    assert p._last_maintenance_turn == 0, "a stale marker was written back over the reset"
+
+
+def test_the_guard_does_not_trust_the_turn_number_alone(provider_module, mock_client, monkeypatch, tmp_path):
+    """After a few turns the new session holds the same number again.
+
+    A value comparison alone would then conclude "still mine" and write the old
+    session's marker back. The generation counter is what distinguishes them.
+    """
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    _open_floor(p)
+    release = _blocked_failing_pass(p, turn=2 * CADENCE)
+
+    _new_session(p, provider_module, mock_client, tmp_path)
+    # The new session reaches the very number the old pass claimed.
+    p._last_maintenance_turn = 2 * CADENCE
+
+    release.set()
+    p._maintenance_thread.join(timeout=2)
+
+    assert p._maintenance_state == "failed"
+    assert p._last_maintenance_turn == 2 * CADENCE, "the old generation overwrote the new session's marker"
