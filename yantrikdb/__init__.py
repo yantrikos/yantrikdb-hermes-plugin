@@ -2184,6 +2184,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     namespace=namespace,
                     top_k=top_k,
                     domain=domain,
+                    # The same window applies to every namespace: an as_of recall that
+                    # silently returns CURRENT records from a fallback namespace looks
+                    # complete and is not (#125 H1 — the fallback loop dropped the
+                    # as_of/include_superseded kwargs the scoped call above passes).
+                    **extra,
                 ).get("results", []) or [],
             )
         if not fallback_sets:
@@ -2338,12 +2343,30 @@ class YantrikDBMemoryProvider(MemoryProvider):
             # Hermes plumbing calls prefetch() which pops this cache —
             # filtering here means low-quality hits never enter the prompt.
             try:
-                results = self._recall_with_base_fallback(query, top_k=5)
+                # Same fetch width as the recall tool (see _do_recall): when
+                # unconfirmed candidates are going to be dropped below, ask the
+                # engine for twice the rows. Fetching only 5 and then filtering
+                # leaves the automatic block short — or empty — in a store where
+                # extracted candidates outscore canonical memories, which is
+                # exactly the disagreement between the two surfaces this PR
+                # removes. The formatter still caps the rendered block at 5.
+                fetch_k = 5
+                if cfg is not None and not cfg.recall_includes_candidates:
+                    fetch_k = 10
+                results = self._recall_with_base_fallback(query, top_k=fetch_k)
                 if cfg is not None:
                     results = [
                         r for r in results
                         if (r.get("score") or 0.0) >= cfg.auto_recall_min_score
                     ]
+                    # Same rule as the recall tool: unconfirmed extracted candidates are
+                    # hidden from the prompt unless the operator opted in. Without this the
+                    # automatic path injected what the tool path deliberately withholds.
+                    if not cfg.recall_includes_candidates:
+                        results = [
+                            r for r in results
+                            if (r.get("metadata") or {}).get("source") != "extracted"
+                        ]
                 block = _format_recall_block(
                     results, limit=5,
                     third_party_namespaces=tuple(self._pack_namespaces()),
