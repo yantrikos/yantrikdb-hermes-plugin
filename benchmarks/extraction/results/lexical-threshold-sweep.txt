@@ -1,0 +1,5 @@
+threshold 0.60/0.05: {'tp': 0, 'fp': 1, 'fn': 41, 'precision': 0.0, 'recall': 0.0}
+threshold 0.42/0.03: {'tp': 0, 'fp': 4, 'fn': 41, 'precision': 0.0, 'recall': 0.0}
+threshold 0.30/0.02: {'tp': 1, 'fp': 5, 'fn': 40, 'precision': 0.167, 'recall': 0.024}
+threshold 0.20/0.01: {'tp': 2, 'fp': 6, 'fn': 39, 'precision': 0.25, 'recall': 0.049}
+threshold 0.05/0.00: {'tp': 10, 'fp': 22, 'fn': 31, 'precision': 0.312, 'recall': 0.244}

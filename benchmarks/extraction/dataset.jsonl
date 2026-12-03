@@ -1,0 +1,114 @@
+{"id": "de-001", "lang": "de", "text": "Ich wohne in Berlin.", "expect": [{"slot": "location.residence", "value": "Berlin", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-002", "lang": "de", "text": "Ich lebe in München.", "expect": [{"slot": "location.residence", "value": "München", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-003", "lang": "de", "text": "Ich wohne in Frankfurt am Main.", "expect": [{"slot": "location.residence", "value": "Frankfurt am Main", "polarity": 1}], "negative": false, "note": "lowercase connector inside a place name"}
+{"id": "de-004", "lang": "de", "text": "Ich wohne seit 2020 in Leipzig.", "expect": [{"slot": "location.residence", "value": "Leipzig", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-005", "lang": "de", "text": "Ich wohne in Bad Homburg.", "expect": [{"slot": "location.residence", "value": "Bad Homburg", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-006", "lang": "de", "text": "Ich komme aus Hamburg.", "expect": [{"slot": "location.origin", "value": "Hamburg", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-007", "lang": "de", "text": "Ich bin aus Österreich.", "expect": [{"slot": "location.origin", "value": "Österreich", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-008", "lang": "de", "text": "Ich komme aus der Schweiz.", "expect": [{"slot": "location.origin", "value": "Schweiz", "polarity": 1}], "negative": false, "note": "article before the country name"}
+{"id": "de-009", "lang": "de", "text": "Ich arbeite bei Siemens.", "expect": [{"slot": "work.employer", "value": "Siemens", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-010", "lang": "de", "text": "Ich arbeite für die Deutsche Bahn.", "expect": [{"slot": "work.employer", "value": "Deutsche Bahn", "polarity": 1}], "negative": false, "note": "article before the organisation"}
+{"id": "de-011", "lang": "de", "text": "Ich arbeite als Datenanalystin bei BMW.", "expect": [{"slot": "work.role", "value": "Datenanalystin", "polarity": 1}, {"slot": "work.employer", "value": "BMW", "polarity": 1}], "negative": false, "note": "role and employer in one sentence"}
+{"id": "de-012", "lang": "de", "text": "Ich arbeite bei der Telekom.", "expect": [{"slot": "work.employer", "value": "Telekom", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-013", "lang": "de", "text": "Mein Name ist Katharina.", "expect": [{"slot": "identity.name", "value": "Katharina", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-014", "lang": "de", "text": "Ich heiße Jonas.", "expect": [{"slot": "identity.name", "value": "Jonas", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-015", "lang": "de", "text": "Nenn mich einfach Alex.", "expect": [{"slot": "identity.name", "value": "Alex", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-016", "lang": "de", "text": "Ich bevorzuge Kaffee.", "expect": [{"slot": "preference", "value": "Kaffee", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-017", "lang": "de", "text": "Ich mag Tee lieber.", "expect": [{"slot": "preference", "value": "Tee", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-018", "lang": "de", "text": "Am liebsten nutze ich Vim.", "expect": [{"slot": "preference", "value": "Vim", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-019", "lang": "de", "text": "Ich nutze lieber Neovim.", "expect": [{"slot": "preference", "value": "Neovim", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-020", "lang": "de", "text": "Mein Lieblingseditor ist Neovim.", "expect": [{"slot": "attribute.editor", "value": "Neovim", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-021", "lang": "de", "text": "Mein Laptop ist ein ThinkPad.", "expect": [{"slot": "attribute.laptop", "value": "ein ThinkPad", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-022", "lang": "de", "text": "Mein Betriebssystem ist Debian.", "expect": [{"slot": "attribute.betriebssystem", "value": "Debian", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-023", "lang": "de", "text": "Meine Programmiersprache ist Rust.", "expect": [{"slot": "attribute.programmiersprache", "value": "Rust", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-024", "lang": "de", "text": "Meine Lieblingssprache ist Python.", "expect": [{"slot": "attribute.sprache", "value": "Python", "polarity": 1}], "negative": false, "note": ""}
+{"id": "de-025", "lang": "de", "text": "Vielleicht wohne ich in Berlin.", "expect": [{"slot": "location.residence", "value": "Berlin", "polarity": 1}], "negative": false, "note": "uncertain: a candidate, but must carry modality=uncertain", "modality": "uncertain"}
+{"id": "de-026", "lang": "de", "text": "Angeblich arbeite ich bei Siemens.", "expect": [{"slot": "work.employer", "value": "Siemens", "polarity": 1}], "negative": false, "note": "reported: modality=reported", "modality": "reported"}
+{"id": "de-027", "lang": "de", "text": "Ich wohne nicht in Berlin.", "expect": [{"slot": "location.residence", "value": "Berlin", "polarity": -1}], "negative": false, "note": ""}
+{"id": "de-028", "lang": "de", "text": "Ich arbeite nicht bei Siemens.", "expect": [{"slot": "work.employer", "value": "Siemens", "polarity": -1}], "negative": false, "note": ""}
+{"id": "de-029", "lang": "de", "text": "Ich komme nicht aus Hamburg.", "expect": [{"slot": "location.origin", "value": "Hamburg", "polarity": -1}], "negative": false, "note": ""}
+{"id": "de-030", "lang": "de", "text": "Nein, ich wohne inzwischen in Potsdam.", "expect": [{"slot": "location.residence", "value": "Potsdam", "polarity": 1}], "negative": false, "note": "correction marker is not a negation", "correction": true}
+{"id": "de-031", "lang": "de", "text": "Ich bin müde.", "expect": [], "negative": true, "note": ""}
+{"id": "de-032", "lang": "de", "text": "Das ist nicht mein Problem.", "expect": [], "negative": true, "note": ""}
+{"id": "de-033", "lang": "de", "text": "Er wohnt in Berlin.", "expect": [], "negative": true, "note": "third person — not a fact about the user"}
+{"id": "de-034", "lang": "de", "text": "Wir arbeiten bei Siemens.", "expect": [], "negative": true, "note": ""}
+{"id": "de-035", "lang": "de", "text": "Ich arbeite an einem Projekt.", "expect": [], "negative": true, "note": ""}
+{"id": "de-036", "lang": "de", "text": "Ich habe in Berlin gearbeitet.", "expect": [], "negative": true, "note": "past experience, not a residence"}
+{"id": "de-037", "lang": "de", "text": "Ich fahre nach Berlin.", "expect": [], "negative": true, "note": "movement, not residence"}
+{"id": "de-038", "lang": "de", "text": "Mein Kollege heißt Peter.", "expect": [], "negative": true, "note": ""}
+{"id": "de-039", "lang": "de", "text": "Ich heiße dich willkommen.", "expect": [], "negative": true, "note": ""}
+{"id": "de-040", "lang": "de", "text": "Ich bin Lehrer.", "expect": [], "negative": true, "note": "a role, but the cheap tier has no 'I am <role>' shape"}
+{"id": "de-041", "lang": "de", "text": "Ich arbeite gern im Garten.", "expect": [], "negative": true, "note": ""}
+{"id": "de-042", "lang": "de", "text": "Ich lebe vegan.", "expect": [], "negative": true, "note": ""}
+{"id": "de-043", "lang": "de", "text": "Ich komme gleich.", "expect": [], "negative": true, "note": ""}
+{"id": "de-044", "lang": "de", "text": "Kannst du mir helfen?", "expect": [], "negative": true, "note": ""}
+{"id": "de-045", "lang": "de", "text": "Mein Hund ist müde.", "expect": [], "negative": true, "note": "attribute shape, but the value is a state, not an attribute value"}
+{"id": "de-046", "lang": "de", "text": "Ich habe keine Zeit.", "expect": [], "negative": true, "note": ""}
+{"id": "de-047", "lang": "de", "text": "Ich mag keine Pilze.", "expect": [], "negative": true, "note": ""}
+{"id": "de-048", "lang": "de", "text": "Das Wetter ist schön.", "expect": [], "negative": true, "note": ""}
+{"id": "de-049", "lang": "de", "text": "Mein Rechner läuft langsam.", "expect": [], "negative": true, "note": ""}
+{"id": "de-050", "lang": "de", "text": "Ich arbeite bei Nacht.", "expect": [], "negative": true, "note": "temporal phrase that looks like an employer"}
+{"id": "de-051", "lang": "de", "text": "Ich lebe in Angst.", "expect": [], "negative": true, "note": "idiom that looks like a residence"}
+{"id": "de-052", "lang": "de", "text": "Der Termin ist morgen.", "expect": [], "negative": true, "note": ""}
+{"id": "de-053", "lang": "de", "text": "Ich verstehe die Frage nicht.", "expect": [], "negative": true, "note": "negation without a fact to negate"}
+{"id": "de-054", "lang": "de", "text": "Wir sehen uns später.", "expect": [], "negative": true, "note": ""}
+{"id": "de-055", "lang": "de", "text": "Das ist mein Lieblingsfilm.", "expect": [], "negative": true, "note": "possessive attribute without a value"}
+{"id": "en-001", "lang": "en", "text": "I live in Berlin.", "expect": [{"slot": "location.residence", "value": "Berlin", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-002", "lang": "en", "text": "I live in San Francisco.", "expect": [{"slot": "location.residence", "value": "San Francisco", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-003", "lang": "en", "text": "I'm from Portugal.", "expect": [{"slot": "location.origin", "value": "Portugal", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-004", "lang": "en", "text": "I am from New York.", "expect": [{"slot": "location.origin", "value": "New York", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-005", "lang": "en", "text": "I work at Acme Corp.", "expect": [{"slot": "work.employer", "value": "Acme Corp", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-006", "lang": "en", "text": "I work for the Mozilla Foundation.", "expect": [{"slot": "work.employer", "value": "the Mozilla Foundation", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-007", "lang": "en", "text": "I work at Example GmbH as an engineer.", "expect": [{"slot": "work.employer", "value": "Example GmbH", "polarity": 1}], "negative": false, "note": "the legacy rule called this a location"}
+{"id": "en-008", "lang": "en", "text": "I work as a data engineer at Acme.", "expect": [{"slot": "work.role", "value": "a data engineer", "polarity": 1}], "negative": false, "note": "role shape"}
+{"id": "en-009", "lang": "en", "text": "My name is Pranab.", "expect": [{"slot": "identity.name", "value": "Pranab", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-010", "lang": "en", "text": "Call me Alex.", "expect": [{"slot": "identity.name", "value": "Alex", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-011", "lang": "en", "text": "I prefer tabs over spaces.", "expect": [{"slot": "preference", "value": "tabs", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-012", "lang": "en", "text": "I like tea better.", "expect": [{"slot": "preference", "value": "tea", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-013", "lang": "en", "text": "I'd rather use Vim.", "expect": [{"slot": "preference", "value": "use Vim", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-014", "lang": "en", "text": "My favorite editor is Neovim.", "expect": [{"slot": "attribute.editor", "value": "Neovim", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-015", "lang": "en", "text": "My laptop is a ThinkPad.", "expect": [{"slot": "attribute.laptop", "value": "a ThinkPad", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-016", "lang": "en", "text": "My OS is Debian.", "expect": [{"slot": "attribute.os", "value": "Debian", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-017", "lang": "en", "text": "My database is Postgres.", "expect": [{"slot": "attribute.database", "value": "Postgres", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-018", "lang": "en", "text": "My employer is Acme Corp.", "expect": [{"slot": "work.employer", "value": "Acme Corp", "polarity": 1}], "negative": false, "note": ""}
+{"id": "en-019", "lang": "en", "text": "I don't live in Berlin.", "expect": [{"slot": "location.residence", "value": "Berlin", "polarity": -1}], "negative": false, "note": ""}
+{"id": "en-020", "lang": "en", "text": "I do not work at Acme.", "expect": [{"slot": "work.employer", "value": "Acme", "polarity": -1}], "negative": false, "note": ""}
+{"id": "en-021", "lang": "en", "text": "I'm not from Portugal.", "expect": [{"slot": "location.origin", "value": "Portugal", "polarity": -1}], "negative": false, "note": ""}
+{"id": "en-022", "lang": "en", "text": "I do not prefer tabs.", "expect": [{"slot": "preference", "value": "tabs", "polarity": -1}], "negative": false, "note": ""}
+{"id": "en-023", "lang": "en", "text": "Maybe I live in Berlin.", "expect": [{"slot": "location.residence", "value": "Berlin", "polarity": 1}], "negative": false, "note": "uncertain modality", "modality": "uncertain"}
+{"id": "en-024", "lang": "en", "text": "Apparently I work at Acme.", "expect": [{"slot": "work.employer", "value": "Acme", "polarity": 1}], "negative": false, "note": "reported modality", "modality": "reported"}
+{"id": "en-025", "lang": "en", "text": "I am tired.", "expect": [], "negative": true, "note": ""}
+{"id": "en-026", "lang": "en", "text": "I am not sure.", "expect": [], "negative": true, "note": ""}
+{"id": "en-027", "lang": "en", "text": "She lives in Berlin.", "expect": [], "negative": true, "note": ""}
+{"id": "en-028", "lang": "en", "text": "We work at Acme.", "expect": [], "negative": true, "note": ""}
+{"id": "en-029", "lang": "en", "text": "I work on a project.", "expect": [], "negative": true, "note": ""}
+{"id": "en-030", "lang": "en", "text": "I used to live in Berlin.", "expect": [], "negative": true, "note": "past, not current"}
+{"id": "en-031", "lang": "en", "text": "I am going to Berlin.", "expect": [], "negative": true, "note": ""}
+{"id": "en-032", "lang": "en", "text": "My colleague's name is Peter.", "expect": [], "negative": true, "note": ""}
+{"id": "en-033", "lang": "en", "text": "My dog is tired.", "expect": [], "negative": true, "note": ""}
+{"id": "en-034", "lang": "en", "text": "I have no time.", "expect": [], "negative": true, "note": ""}
+{"id": "en-035", "lang": "en", "text": "I don't like mushrooms.", "expect": [{"slot": "preference", "value": "mushrooms", "polarity": -1}], "negative": false, "note": "a negated preference is still a fact"}
+{"id": "en-036", "lang": "en", "text": "The weather is nice.", "expect": [], "negative": true, "note": ""}
+{"id": "en-037", "lang": "en", "text": "I think that's wrong.", "expect": [], "negative": true, "note": ""}
+{"id": "en-038", "lang": "en", "text": "Can you help me?", "expect": [], "negative": true, "note": ""}
+{"id": "en-039", "lang": "en", "text": "My computer runs slowly.", "expect": [], "negative": true, "note": ""}
+{"id": "en-040", "lang": "en", "text": "I work at night.", "expect": [], "negative": true, "note": "temporal phrase that looks like an employer"}
+{"id": "en-041", "lang": "en", "text": "I live for the weekend.", "expect": [], "negative": true, "note": "idiom that looks like a residence"}
+{"id": "en-042", "lang": "en", "text": "I am from the marketing team.", "expect": [], "negative": true, "note": "origin shape, but a team not a place"}
+{"id": "en-043", "lang": "en", "text": "The deadline is tomorrow.", "expect": [], "negative": true, "note": ""}
+{"id": "en-044", "lang": "en", "text": "I prefer not to say.", "expect": [], "negative": true, "note": "explicit refusal, not a preference value"}
+{"id": "en-045", "lang": "en", "text": "That is my favorite movie.", "expect": [], "negative": true, "note": ""}
+{"id": "en-046", "lang": "en", "text": "We will see each other later.", "expect": [], "negative": true, "note": ""}
+{"id": "en-047", "lang": "en", "text": "I do not understand the question.", "expect": [], "negative": true, "note": ""}
+{"id": "en-048", "lang": "en", "text": "It is raining.", "expect": [], "negative": true, "note": ""}
+{"id": "en-049", "lang": "en", "text": "My name is not important.", "expect": [], "negative": true, "note": ""}
+{"id": "mixed-001", "lang": "mixed", "text": "ok, aber ich wohne in Berlin.", "expect": [{"slot": "location.residence", "value": "Berlin", "polarity": 1}], "negative": false, "note": ""}
+{"id": "mixed-002", "lang": "mixed", "text": "Sure — ich arbeite bei Siemens.", "expect": [{"slot": "work.employer", "value": "Siemens", "polarity": 1}], "negative": false, "note": ""}
+{"id": "mixed-003", "lang": "mixed", "text": "I live in Berlin und arbeite bei SAP.", "expect": [{"slot": "location.residence", "value": "Berlin", "polarity": 1}, {"slot": "work.employer", "value": "SAP", "polarity": 1}], "negative": false, "note": ""}
+{"id": "mixed-004", "lang": "mixed", "text": "Let's meet. Ich bevorzuge Kaffee.", "expect": [{"slot": "preference", "value": "Kaffee", "polarity": 1}], "negative": false, "note": ""}
+{"id": "mixed-005", "lang": "mixed", "text": "Ich wohne in Wien. My name is Alex.", "expect": [{"slot": "location.residence", "value": "Wien", "polarity": 1}, {"slot": "identity.name", "value": "Alex", "polarity": 1}], "negative": false, "note": ""}
+{"id": "mixed-006", "lang": "mixed", "text": "Kein Problem, I prefer tabs over spaces.", "expect": [{"slot": "preference", "value": "tabs", "polarity": 1}], "negative": false, "note": ""}
+{"id": "mixed-007", "lang": "mixed", "text": "ok aber mein Lieblingseditor ist Neovim.", "expect": [{"slot": "attribute.editor", "value": "Neovim", "polarity": 1}], "negative": false, "note": ""}
+{"id": "mixed-008", "lang": "mixed", "text": "Danke! I work at Acme.", "expect": [{"slot": "work.employer", "value": "Acme", "polarity": 1}], "negative": false, "note": ""}
+{"id": "mixed-009", "lang": "mixed", "text": "Ich komme aus Hamburg, by the way.", "expect": [{"slot": "location.origin", "value": "Hamburg", "polarity": 1}], "negative": false, "note": ""}
+{"id": "mixed-010", "lang": "mixed", "text": "No idea — ich wohne nicht in Berlin.", "expect": [{"slot": "location.residence", "value": "Berlin", "polarity": -1}], "negative": false, "note": ""}

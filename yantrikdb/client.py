@@ -374,6 +374,17 @@ class YantrikDBConfig:
     extraction_enabled: bool = True
     extraction_tier: str = "cheap"
     extraction_certainty: float = 0.4
+    # Which implementation of the cheap tier runs. **Opt-in**: ``legacy`` (the
+    # English-only regexes) stays the default until the pack pipeline's evidence
+    # and isolation contracts are measured on an unseen holdout. Set
+    # ``packs`` to enable the multilingual pipeline.
+    extraction_pipeline: str = "legacy"
+    # ``auto`` = per-sentence identification; or a comma list of ISO codes
+    # ("de,en") to force routing for a known user profile.
+    extraction_languages: str = "auto"
+    # ``asserted`` = only write facts stated as true; ``all`` = also write
+    # uncertain/reported/hypothetical candidates, tagged with their modality.
+    extraction_write_modality: str = "asserted"
     # Default recall hides certainty<0.5 candidates so unpromoted noise
     # doesn't outrank canonical memories. Users who want to see candidates
     # opt in (per-call recall arg also overrides this).
@@ -645,6 +656,17 @@ class YantrikDBConfig:
             ).strip().lower(),
             extraction_certainty=_parse_float(
                 _profile_env("YANTRIKDB_EXTRACTION_CERTAINTY"), 0.4,
+            ),
+            extraction_pipeline=(
+                _profile_env("YANTRIKDB_EXTRACTION_PIPELINE", "legacy").strip().lower()
+                or "legacy"
+            ),
+            extraction_languages=(
+                _profile_env("YANTRIKDB_EXTRACTION_LANGUAGES", "auto").strip() or "auto"
+            ),
+            extraction_write_modality=(
+                _profile_env("YANTRIKDB_EXTRACTION_WRITE_MODALITY", "asserted")
+                .strip().lower() or "asserted"
             ),
             recall_includes_candidates=_parse_bool(
                 _profile_env("YANTRIKDB_RECALL_INCLUDES_CANDIDATES"),
