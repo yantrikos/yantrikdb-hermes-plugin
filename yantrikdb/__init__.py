@@ -2519,7 +2519,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                             metadata={
                                 "session_id": snapshot_sid,
                                 "role": "user",
-                                **(({"message_uid": uid_by_role["user"]} if uid_by_role.get("user") else {})),
+                                **({"message_uid": uid_by_role["user"]} if uid_by_role.get("user") else {}),
                                 **self._write_scope_metadata(),
                             },
                         )
