@@ -504,7 +504,7 @@ class EmbeddedYantrikDBClient:
 
                     if not os.path.isfile(mod_file):
                         raise YantrikDBError(
-                            f"YANTRIKDB_EMBEDDER_FILE={mod_file!r} does not exist"
+                            f"YANTRIKDB_EMBEDDER_FILE='{mod_file}' does not exist"
                         )
                     _spec = _ilu.spec_from_file_location(mod_path, mod_file)
                     if _spec is None or _spec.loader is None:
