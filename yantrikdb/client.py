@@ -881,7 +881,16 @@ def truncate_text(text: str, max_len: int) -> str:
 # ---------------------------------------------------------------------------
 
 class YantrikDBError(Exception):
-    """Base for all yantrikdb client errors."""
+    """Base for all yantrikdb client errors.
+
+    ``status`` carries the HTTP status when there was one. Clients must branch on this
+    attribute, never on the message text: a body that happens to contain "404" is not a
+    404, and a wrapped error may quote one.
+    """
+
+    def __init__(self, message: str = "", *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class YantrikDBAuthError(YantrikDBError):
@@ -1494,13 +1503,13 @@ class YantrikDBClient:
 def _parse_response(resp: Response) -> dict[str, Any]:
     status = resp.status_code
     if status in (401, 403):
-        raise YantrikDBAuthError(f"{status}: {_safe_error_text(resp)}")
+        raise YantrikDBAuthError(f"{status}: {_safe_error_text(resp)}", status=status)
     if status in (429, 503):
-        raise YantrikDBTransientError(f"{status}: {_safe_error_text(resp)}")
+        raise YantrikDBTransientError(f"{status}: {_safe_error_text(resp)}", status=status)
     if 400 <= status < 500:
-        raise YantrikDBClientError(f"{status}: {_safe_error_text(resp)}")
+        raise YantrikDBClientError(f"{status}: {_safe_error_text(resp)}", status=status)
     if status >= 500:
-        raise YantrikDBServerError(f"{status}: {_safe_error_text(resp)}")
+        raise YantrikDBServerError(f"{status}: {_safe_error_text(resp)}", status=status)
 
     if not resp.content:
         return {}
