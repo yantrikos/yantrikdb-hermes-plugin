@@ -1558,6 +1558,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._hermes_home: Path | None = None
         # v0.12 — periodic maintenance for sessions that rarely end.
         self._last_maintenance_turn: int = 0
+        # The marker above is reset by `initialize()`, but a pass that is still
+        # running belongs to the session that started it. A generation counter
+        # lets the pass tell "the marker is still mine" from "a newer session
+        # has reset it", which a value comparison alone cannot: the new session
+        # can hold the same number again after a few turns.
+        self._session_generation: int = 0
         # None = "no pass in this process yet". 0.0 would be a *timestamp* in
         # the monotonic domain, and that clock's reference point is undefined
         # (time.monotonic docs: "only the difference between the results of two
@@ -1566,6 +1572,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # `now - 0.0 < interval` reads "never ran" as "ran seconds ago".
         self._last_maintenance_at: float | None = None
         self._maintenance_thread: threading.Thread | None = None
+        # Observability for the cadence: a skip is a decision, not silence.
+        # The state is one of idle | skipped | running | completed | failed;
+        # `_maintenance_skip_reason` names the gate that returned early.
+        self._maintenance_state: str = "idle"
+        self._maintenance_skip_reason: str = ""
+        self._maintenance_skip_logged: set[str] = set()
         # issue #87 — the FIRST maintenance failure is reported at WARNING,
         # later ones at DEBUG. Self-maintenance runs unattended, so a purely
         # DEBUG failure is indistinguishable from "nothing to consolidate":
@@ -1884,6 +1896,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # floor in the same monotonic domain and must keep suppressing bursts
         # across session boundaries.
         self._last_maintenance_turn = 0
+        # A running pass from the previous session must not write its stale
+        # marker back; see the restore site in `_maybe_run_periodic_maintenance`.
+        self._session_generation = getattr(self, "_session_generation", 0) + 1
+        # A new session is a new observation window: report each skip reason
+        # once per session, not once per process.
+        self._maintenance_state = "idle"
+        self._maintenance_skip_reason = ""
+        self._maintenance_skip_logged = set()
         hermes_home_raw = kwargs.get("hermes_home")
         hermes_home = Path(hermes_home_raw) if hermes_home_raw else None
         self._config = YantrikDBConfig.load(hermes_home)
@@ -4707,17 +4727,22 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return
         self._run_maintenance(reason="session-end")
 
-    def _run_maintenance(self, *, reason: str) -> None:
+    def _run_maintenance(self, *, reason: str) -> bool:
         """Consolidate, then close the self-directing loop.
 
         Shared by session end and the periodic cadence so a long-running agent
         gets exactly the same maintenance a short one does — the work should
         not depend on how the host happens to bound sessions.
+
+        Returns True when the pass completed, False when it was aborted or
+        failed. The cadence needs that answer: it claims its slot *before*
+        starting the pass, so without a return value a failed pass is
+        indistinguishable from a successful one at the call site.
         """
         if self._client is None or self._config is None:
-            return
+            return False
         if self._breaker_open():
-            return
+            return False
         try:
             stats = self._client.think(
                 run_pattern_mining=False,
@@ -4741,7 +4766,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 )
             else:
                 logger.debug("YantrikDB %s think failed: %s", reason, e)
-            return
+            return False
 
         # v0.4.15+ — drain the pending-trigger queue when configured.
         # Without this, triggers think() produces accumulate across
@@ -4756,6 +4781,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # durable tasks so the agent's unanswered questions become an agenda.
         if self._config.auto_gap_tasks:
             self._auto_gap_tasks()
+
+        return True
 
     def _auto_gap_tasks(self) -> None:
         """Convert recurring knowledge gaps into durable tasks (v0.8).
@@ -5040,13 +5067,17 @@ class YantrikDBMemoryProvider(MemoryProvider):
         """
         cfg = self._config
         if not cfg or self._cron_skipped or self._client is None:
+            self._maintenance_skip("cron_session" if (cfg and self._cron_skipped) else "no_backend")
             return
         cadence = cfg.maintenance_cadence_turns
         if cadence <= 0:
+            self._maintenance_skip("cadence_disabled")
             return
         if self._maintenance_thread and self._maintenance_thread.is_alive():
+            self._maintenance_skip("pass_running")
             return
         if self._turn_number - self._last_maintenance_turn < cadence:
+            self._maintenance_skip("below_cadence")
             return
         now = time.monotonic()
         # The interval throttles *between* passes. A first pass has no
@@ -5056,15 +5087,21 @@ class YantrikDBMemoryProvider(MemoryProvider):
             self._last_maintenance_at is not None
             and now - self._last_maintenance_at < cfg.maintenance_min_interval_seconds
         ):
+            self._maintenance_skip("min_interval")
             return
         if self._breaker_open():
+            self._maintenance_skip("breaker_open")
             return
 
         # Claim the slot before starting: `on_turn_start` can be re-entered
         # before a slow pass finishes, and consolidating twice concurrently
         # would have both passes fighting over the same records.
-        self._last_maintenance_turn = self._turn_number
+        prev_turn = self._last_maintenance_turn
+        claimed_turn = self._turn_number
+        claimed_generation = getattr(self, "_session_generation", 0)
+        self._last_maintenance_turn = claimed_turn
         self._last_maintenance_at = now
+        self._maintenance_state = "running"
 
         def _run() -> None:
             try:
@@ -5073,14 +5110,65 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 # scanned gaps twice per cadence — wasted round-trips today,
                 # a double-write the moment either helper gains a
                 # non-idempotent step (2026-08-15 downstream audit).
-                self._run_maintenance(reason="periodic")
+                ok = self._run_maintenance(reason="periodic")
             except YantrikDBError as e:
-                logger.debug("YantrikDB periodic maintenance failed: %s", e)
+                logger.warning("YantrikDB periodic maintenance failed: %s", e)
+                ok = False
+            if ok:
+                self._maintenance_state = "completed"
+                return
+            self._maintenance_state = "failed"
+            # The slot was claimed before the pass started, so a failed pass
+            # would otherwise look like a completed one to the next turn. Give
+            # the turn slot back; the wall-clock floor keeps retries throttled.
+            #
+            # Only if the marker is still the one this pass claimed. A pass can
+            # outlive its session: `initialize()` resets the marker to 0 for the
+            # new session, and writing `prev_turn` back afterwards would hand
+            # that session a stale cadence position — the exact symptom #134
+            # fixed. The generation check is needed on its own, because the new
+            # session can hold the same number again after a few turns.
+            if (
+                getattr(self, "_session_generation", 0) == claimed_generation
+                and self._last_maintenance_turn == claimed_turn
+            ):
+                self._last_maintenance_turn = prev_turn
+                logger.warning(
+                    "YantrikDB periodic maintenance did not complete — turn slot released, "
+                    "next attempt bound by the %ss minimum interval",
+                    cfg.maintenance_min_interval_seconds,
+                )
+            else:
+                logger.debug(
+                    "YantrikDB periodic maintenance did not complete — marker belongs to a "
+                    "newer session; left at %s (claimed %s in generation %s)",
+                    self._last_maintenance_turn, claimed_turn, claimed_generation,
+                )
 
         self._maintenance_thread = threading.Thread(
             target=_run, daemon=True, name="yantrikdb-maintenance",
         )
         self._maintenance_thread.start()
+
+    def _maintenance_skip(self, reason: str) -> None:
+        """Name the gate that returned early, once per reason per session.
+
+        The six gates above used to return silently, so a skipped pass was
+        indistinguishable from an idle feature — the same blind spot issue #87
+        fixed one level lower. Once per reason and session is enough to answer
+        "why didn't it run?"; repeats drop to DEBUG so a long session cannot
+        flood the log.
+        """
+        self._maintenance_state = "skipped"
+        self._maintenance_skip_reason = reason
+        logged = getattr(self, "_maintenance_skip_logged", None)
+        if logged is None:
+            logged = self._maintenance_skip_logged = set()
+        if reason in logged:
+            logger.debug("YantrikDB periodic maintenance skipped: %s", reason)
+            return
+        logged.add(reason)
+        logger.info("YantrikDB periodic maintenance skipped: %s", reason)
 
     def _budget_scale(self) -> float:
         """How much of the optional prompt budget to use, in [0.0, 1.0].
