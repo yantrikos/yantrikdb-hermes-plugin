@@ -909,6 +909,22 @@ class YantrikDBTransientError(YantrikDBError):
     """Network error, timeout, 429, or 503 — retry later."""
 
 
+# The strategy names ``yantrikdb_resolve_conflict`` accepts (#131). The engine
+# itself knows only keep_a / keep_b / keep_both / merge: ``keep_winner`` and
+# ``dismiss`` are this plugin's names, which the embedded client translates.
+RESOLVE_STRATEGIES = ("keep_winner", "keep_a", "keep_b", "merge", "keep_both", "dismiss")
+
+
+def check_resolve_strategy(strategy: str) -> None:
+    """Refuse a name outside ``RESOLVE_STRATEGIES`` as a caller mistake, before
+    the engine can answer it with an untyped error that feeds the breaker."""
+    if strategy not in RESOLVE_STRATEGIES:
+        raise YantrikDBClientError(
+            f"unknown strategy {strategy!r} for yantrikdb_resolve_conflict; "
+            f"accepted: {', '.join(RESOLVE_STRATEGIES)}"
+        )
+
+
 # ---------------------------------------------------------------------------
 # Client
 # ---------------------------------------------------------------------------
@@ -1537,6 +1553,7 @@ __all__ = [
     "DEFAULT_RETRY_TOTAL",
     "DEFAULT_TOP_K",
     "DEFAULT_URL",
+    "RESOLVE_STRATEGIES",
     "YantrikDBAuthError",
     "YantrikDBClient",
     "YantrikDBClientError",
@@ -1544,5 +1561,6 @@ __all__ = [
     "YantrikDBError",
     "YantrikDBServerError",
     "YantrikDBTransientError",
+    "check_resolve_strategy",
     "truncate_text",
 ]
