@@ -8,6 +8,36 @@ Measured against **engine 0.26.0** (the version the CI contract job installs),
 2,050 outcome records in one store, plugin defaults (`_OUTCOME_SCAN_PAGE=200`,
 `_OUTCOME_SCAN_MAX_PAGES=10`).
 
+## 0. The invariants this surface has to keep
+
+An outcome aggregate decides which procedure an agent prefers next. That makes
+it an epistemic object, not a convenience index:
+
+1. **Identity** — an experience belongs to the right skill.
+2. **Isolation** — experiences from different skill namespaces must not mix.
+3. **Completeness** — missing data must never read as "no experience".
+4. **Reliability** — a failed or partial query must not be used as a verdict.
+
+Invariant 2 is **violated today** and not fixed here (see §2a). Invariants 1, 3
+and 4 are what the `outcome_scan` reporting exists for.
+
+## 2a. Open finding: outcomes are not scoped by skill namespace
+
+Skills can live in a configured `skill_namespace`; outcomes always go to the
+single `outcome_substrate`, and the aggregate filters on `metadata.skill_id`
+alone. `skill_id` is unique *within* a namespace, not globally, so two hosts
+with different skill namespaces and a same-named skill share one history.
+
+Pinned as an `xfail(strict=True)` reproducer
+(`TestOutcomeIdentity::test_a_foreign_skill_namespace_does_not_contribute_outcomes`):
+host A applies `ops.deploy`, host B never does, and B's ranking still sees A's
+success. Strict xfail so a fix turns the test green *and* fails the suite until
+the test is flipped.
+
+Fixing it is a write-format decision — e.g. record `skill_namespace` in the
+outcome metadata and key the aggregate on `(namespace, skill_id)`, with a dual
+read for records written before the change. Not done here.
+
 ## 1. The contract that holds
 
 `list_records(namespace, kind, drive_id, memory_type, domain, since_rid, limit, order)`
@@ -48,15 +78,29 @@ It is still a partial aggregate — visibility is not a fix.
 
 ## 3. A runtime failure is not a missing API
 
-The earlier fallback caught every exception and switched to the per-skill
-sampled recall, which hid engine errors behind a plausible-looking answer.
-Now:
+The first version caught `AttributeError`/`TypeError` separately and called that
+"missing support". Those also come out of a *present* `list_records` when the
+call shape is wrong — so a bug in this plugin could hide behind "old engine" and
+quietly serve a sampled answer. Whether the API exists is now answered by
+`getattr` alone:
 
-- `list_records` missing (old engine) → `mode="per_skill_recall"`, the sampled
-  fallback, `complete=False`, the reason in `error`.
-- the read raises (`RuntimeError`, lock, corruption) → `mode="unavailable"`,
-  `error` set, **no re-rank**, relevance order kept, one WARNING logged. An
-  aggregate that could not be read is not an aggregate of zero.
+- `list_records` absent (old engine) → `mode="per_skill_recall"`, the sampled
+  fallback, `complete=False`, `error=None` (nothing failed).
+- anything raised → `mode="unavailable"`, `error` set, **no re-rank**, one
+  WARNING. That includes `TypeError` and `AttributeError`, so a wrong kwarg is
+  loud instead of lucky.
+
+A failed **per-skill recall** used to `continue` silently, which is the same
+missing-data-as-no-experience mistake one level down. Failures are counted in
+`scan["fallback_errors"]` and named in `error`.
+
+## 3a. `capped` disables the re-rank
+
+Visibility alone is not enough. When the read is capped, one skill's history is
+inside the window and another's is not, so a boost computed from it separates
+two skills by where their records happen to sit — not by how they performed.
+A capped read therefore reports `outcomes` but does not reorder; relevance order
+is the conservative default. Pinned by `test_a_capped_read_does_not_reorder`.
 
 ## 4. Options for an exact per-skill read
 
@@ -89,7 +133,17 @@ for "outcomes since X", useless against displacement. Not a substitute.
 ## 5. Recommendation
 
 1. Keep the visible `outcome_scan` — it is correct regardless of what follows.
-2. Prefer **A** for the exact read, with a dual read for one release and the
-   global scan as fallback.
-3. If A is rejected as a format change, take **C** to upstream; do not fake it
-   with D or E.
+2. **Long-term preference: option C**, a native metadata filter on
+   `list_records` (e.g. `metadata_filter` / `kind` prefix). It is the only
+   option that is exact *and* leaves `kind` and `domain` meaning what they say,
+   and other cognitive mechanisms (conflict scans, provenance queries, fleet
+   views) have the same need. Needs an upstream decision; **not implemented
+   here.**
+3. Before C lands, option A (`kind="skill_outcome:<id>"`) is the cheapest exact
+   read, with a dual read for one release and the global scan as fallback.
+4. Do not fake it with D (per-skill paging) or E (raise the cap) — D is slower
+   than today's single scan and E only moves the boundary.
+5. Fix invariant 2 (§2a) in the same pass as C or A: an exact read by
+   `(namespace, skill_id)` is only meaningful once the outcome records carry
+   their namespace.
+

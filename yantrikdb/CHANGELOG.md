@@ -52,22 +52,49 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   `scanned`, `capped` and `error`; every skill's `outcomes` carries `complete`.
   A capped read is a degraded order and the caller can see it instead of
   inferring it from a skill that looks like it has no history.
-- **A runtime failure no longer looks like a missing API.** Only a genuinely
-  absent `list_records` (old engine) falls back to the sampled per-skill recall,
-  and says so in `error`. A read that raises (`RuntimeError`, lock, corruption)
-  returns `mode="unavailable"`, logs one WARNING and applies **no** re-rank:
-  an aggregate that could not be read is not an aggregate of zero.
+- **A runtime failure no longer looks like a missing API.** Only an absent
+  `list_records` (old engine) falls back to the sampled per-skill recall, and
+  says so in `error`. Whether the API exists is decided by `getattr`, not by an
+  exception — a `TypeError` from a *present* method (a wrong kwarg in this
+  plugin) used to be read as "old engine" and quietly produced a sampled answer.
+  Every raised read now returns `mode="unavailable"`, logs one WARNING and
+  applies **no** re-rank: an aggregate that could not be read is not an
+  aggregate of zero. A failed per-skill recall is counted in
+  `scan["fallback_errors"]` instead of `continue`-ing silently.
+- **A capped read does not reorder.** Visibility is not enough: with a truncated
+  window one skill's history is inside it and another's is not, so a boost
+  separates them by where their records sit, not by how they performed.
+  `outcomes` is still reported; relevance order stays.
+- **`yantrikdb.json` overrides are validated.** The overlay wrote through the
+  generic float parser, so `"skill_outcome_weight": 5.0` bypassed the ceiling
+  that `__post_init__` enforces on construction. `load()` now normalises once
+  more after the last write, and a regression test pins it.
+
+### Open finding — invariant not yet kept
+
+- **Outcomes are not scoped by skill namespace.** A skill lives in the
+  configured `skill_namespace`; its outcomes always go to the single
+  `outcome_substrate`, and the aggregate keys on `metadata.skill_id` alone. Two
+  hosts with different skill namespaces and a same-named skill therefore share
+  one history. Reproduced as `xfail(strict=True)` in
+  `TestOutcomeIdentity::test_a_foreign_skill_namespace_does_not_contribute_outcomes`.
+  Fixing it is a write-format decision (record the namespace in the outcome
+  metadata, key on `(namespace, skill_id)`, dual read during migration) and is
+  **not** in this PR. See `docs/skill-outcome-enumeration.md` §2a.
+
 
 
 ### Tests
 
-- `tests/test_skill_namespace_and_outcomes.py` (29 cases): namespace default
+- `tests/test_skill_namespace_and_outcomes.py` (36 cases, 1 strict xfail): namespace default
   and override, cross-namespace invisibility on a shared store, phase
   precedence, weight 0.0, near-tie vs. 0.33 gap, the confidence ceiling, query
   cost, cursor pagination, the page cap, the fallback path, and both
   environment variables including their validation, direct construction,
   the capped-read reproducer, `outcome_scan` visibility and the
-  runtime-failure vs. missing-API split.
+  runtime-failure vs. missing-API split, a JSON override that must not
+  bypass the bound, a capped read that must not reorder, a counted
+  fallback failure, and the strict-xfail isolation reproducer.
 - `tests/test_engine_contract.py`: three cases against the **real**
   engine — complete enumeration, exclusive `since_rid`, and an
   observable page cap (page size reduced to 2, cap to 2 pages).
