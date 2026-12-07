@@ -39,19 +39,38 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   returned skill (`top_k=25`, ranked by similarity) — N+1 queries whose
   sample was the 25 *most similar* events, not the history.
 - It now uses the engine's structural query (`list_records`, schema v32) with
-  `domain="skill_outcome"`: exact, keyset-paginated, 200 rows per page and
-  capped at 10 pages (2,000 records per search). Engines without
-  `list_records` fall back to the per-skill recall; both the cap and the
-  fallback are named in the method's docstring, because an aggregate that
-  silently truncates silently distorts a ranking.
+  `domain="skill_outcome"`: keyset-paginated, 200 rows per page.
+- **The 10-page cap (2,000 records) is a real limit, not a safeguard.** The
+  engine has no `skill_id` filter, so a high-volume skill can fill the window
+  and push an older skill's history out. Measured on engine 0.26.0: 1,900 newer
+  records for one skill and 150 older ones for another, `order="desc"` — the
+  capped read saw 100 of the 150. See `docs/skill-outcome-enumeration.md` for
+  the measurement and the options for an exact per-skill read (none of them
+  shipped here; they need a write-format change or an upstream decision).
+- **The partial read is now reported.** `skill_search` returns `outcome_scan`
+  with `mode` (`structural` | `per_skill_recall` | `unavailable`), `complete`,
+  `scanned`, `capped` and `error`; every skill's `outcomes` carries `complete`.
+  A capped read is a degraded order and the caller can see it instead of
+  inferring it from a skill that looks like it has no history.
+- **A runtime failure no longer looks like a missing API.** Only a genuinely
+  absent `list_records` (old engine) falls back to the sampled per-skill recall,
+  and says so in `error`. A read that raises (`RuntimeError`, lock, corruption)
+  returns `mode="unavailable"`, logs one WARNING and applies **no** re-rank:
+  an aggregate that could not be read is not an aggregate of zero.
+
 
 ### Tests
 
-- `tests/test_skill_namespace_and_outcomes.py` (23 cases): namespace default
+- `tests/test_skill_namespace_and_outcomes.py` (29 cases): namespace default
   and override, cross-namespace invisibility on a shared store, phase
   precedence, weight 0.0, near-tie vs. 0.33 gap, the confidence ceiling, query
   cost, cursor pagination, the page cap, the fallback path, and both
-  environment variables including their validation.
+  environment variables including their validation, direct construction,
+  the capped-read reproducer, `outcome_scan` visibility and the
+  runtime-failure vs. missing-API split.
+- `tests/test_engine_contract.py`: three cases against the **real**
+  engine — complete enumeration, exclusive `since_rid`, and an
+  observable page cap (page size reduced to 2, cap to 2 pages).
 
 ## [Unreleased] — write outcomes
 
