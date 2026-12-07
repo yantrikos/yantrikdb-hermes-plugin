@@ -3,6 +3,75 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [Unreleased] — write outcomes
+
+### Added — #127
+
+- **Five write-outcome counters per path, readable from `yantrikdb_stats`.**
+  Each path that writes (`turn`, `user-memory`, `delegation`, …) records one
+  of `started`, `persisted`, `discarded`, `failed`, `unknown`, with a short
+  reason suffix where one exists (`delegation|discarded|disabled`). They are
+  counters only: no content, no identifiers, and they live in this process, so
+  they say nothing about writes lost when the process died.
+- **`write_inflight`** is the gauge behind `started`: a path appears only while
+  a write it started has not settled, and the entry disappears when it reaches
+  zero. A gate discard never had a `started`, so it does not decrement the
+  gauge of a write that is still running.
+- **`sync_turn(messages=…)`** accepts the turn's transcript slice and stores
+  each message's `message_uid` with the memory it belongs to. The uid of the
+  current event is used, never an older message's.
+
+### Changed — #127
+
+- **`yantrikdb_stats` now carries `engine`**: `ok`, or
+  `unavailable:<ExceptionType>` when the engine could not be read.
+- **A failed stats read reports `null`, not `0`.** Every counter is then
+  `None`, because “unknown” and “the store is empty” lead to different
+  decisions. `write_outcomes` and `write_inflight` are omitted while empty
+  instead of appearing as `{}`.
+
+## [Unreleased] — write-path liveness
+
+### Fixed — #126
+
+- **A 5xx or transient `record_turn` failure no longer disables the
+  conversation buffer for the rest of the process.** One bad minute used to
+  silence every later turn until a restart. The buffer now retries on the
+  next turn.
+- Only a 404, or a backend that genuinely has no `record_turn`, latches the
+  buffer off; both shipped backends define the method, so that probe fires
+  only for a non-standard backend.
+- An `AttributeError` raised inside `record_turn` is mapped like any other
+  engine failure instead of being read as a missing capability.
+
+## [0.31.0] — 2026-12-02 — engine 0.26.x
+
+### Engine 0.26.x admitted
+
+- The engine range is now `>=0.12.1,!=0.15.0,!=0.15.1,!=0.15.2,<0.27.0`
+  (`pyproject.toml`, both `plugin.yaml` manifests, CI). Engine 0.26.0 keeps
+  schema v55 and only adds to the Python API (an opt-in rerank stage that
+  this plugin does not use); see the engine's 0.26.0 release notes.
+- Gated on LXC 120 (hermes-lab): this plugin at `7fcdb7e` against the engine
+  0.26.0 candidate wheel, with PyPI 0.25.0 as the baseline. Every paired
+  metric delta was 0, both sides shared one ordering signature (12/12), and
+  the plugin's tests passed on 0.26.0 (568 passed).
+- No plugin code changes.
+
+## [0.30.0] — 2026-11-29 — engine 0.25.x
+
+### Engine 0.25.x admitted
+
+- The engine range is now `>=0.12.1,!=0.15.0,!=0.15.1,!=0.15.2,<0.26.0`
+  (`pyproject.toml`, both `plugin.yaml` manifests, CI). Engine 0.25.0 keeps
+  schema v55 and only adds to the Python API; see the engine's 0.25.0
+  release notes.
+- Gated on LXC 120 (hermes-lab): this plugin at `e5ea89b` against the engine
+  0.25.0 candidate wheel, with PyPI 0.24.0 as the baseline. Every paired
+  metric delta was 0, both sides shared one ordering signature (12/12), and
+  the plugin's tests passed on 0.25.0 (568 passed).
+- No plugin code changes.
+
 ## [0.29.0] — 2026-11-28 — engine 0.24.x, recall labels reach the engine, write provenance
 
 ### Engine 0.24.x admitted
