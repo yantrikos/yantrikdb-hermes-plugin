@@ -3,6 +3,18 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [Unreleased] — recall scope fields
+
+### Added — #110
+
+- **Each `yantrikdb_recall` hit carries `namespace`, `current_status` and
+  `superseded_by`.** Two hits from different memory areas were
+  indistinguishable, and a superseded record looked like an active one. The
+  values are passed through from the engine's hit, with no lookup and no
+  default: a field the backend did not send is `null`. Over
+  `YANTRIKDB_MODE=http` the server's `/v1/recall` sends `namespace` but not
+  the other two, so those stay `null` there.
+
 ## [Unreleased] — write outcomes
 
 ### Added — #127
