@@ -2,9 +2,9 @@
 
 Findings from a 23k-record store (3,867 summaries, 15,000 membership rows) running
 YantrikDB 0.23.6 through this plugin. Every number was measured on a **copy**; the
-production database was opened read-only. Filed upstream as issues #291 (carrier of the
-recall loss), #110 (contradiction links never surface) and #88 (`forget()` does not cascade
-to `consolidation_members`).
+production database was opened read-only. Filed upstream as issues yantrikos/yantrikdb#291
+(carrier of the recall loss), yantrikos/yantrikdb#110 (contradiction links never surface) and
+yantrikos/yantrikdb#88 (`forget()` does not cascade to `consolidation_members`).
 
 This page exists so the measurements sit next to the code they describe, not only in an
 issue thread.
@@ -80,4 +80,4 @@ The engine-side numbers behind this change are in yantrikos/yantrikdb#291.
 
 Nine members for the arms, one store, one embedder; the mean was verified on six of forty
 summaries. Nothing here measures the **additive** mode's quality — no caller exists for it in
-0.23.6, and that gap is the subject of #291, not of this change.
+0.23.6, and that gap is the subject of yantrikos/yantrikdb#291, not of this change.
