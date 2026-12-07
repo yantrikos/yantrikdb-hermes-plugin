@@ -12,7 +12,6 @@ and which skill histories the cap dropped.
 from __future__ import annotations
 
 import os
-import sys
 import time
 
 from yantrikdb._yantrikdb_rust import YantrikDB
