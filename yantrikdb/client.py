@@ -592,6 +592,12 @@ class YantrikDBConfig:
             packs_enabled=_parse_bool(
                 _profile_env("YANTRIKDB_PACKS_ENABLED"), default=False,
             ),
+            skill_namespace=_parse_skill_namespace(
+                _profile_env("YANTRIKDB_SKILL_NAMESPACE", ""),
+            ),
+            skill_outcome_weight=_parse_skill_outcome_weight(
+                _profile_env("YANTRIKDB_SKILL_OUTCOME_WEIGHT", ""),
+            ),
             auto_mount_packs=_profile_env("YANTRIKDB_AUTO_MOUNT_PACKS", ""),
             surface_pack_context=_parse_bool(
                 _profile_env("YANTRIKDB_SURFACE_PACK_CONTEXT"), default=True,
@@ -771,6 +777,7 @@ class YantrikDBConfig:
             "auto_recall_min_score", "auto_skill_min_score",
             "pending_conflicts_poll_seconds",
             "extraction_certainty",
+            "skill_outcome_weight",
         }
         bool_fields = {
             "skills_enabled",
@@ -793,6 +800,8 @@ class YantrikDBConfig:
                 continue
             if key == "url" and isinstance(val, str):
                 setattr(cfg, key, val.rstrip("/"))
+            elif key == "skill_namespace":
+                setattr(cfg, key, _parse_skill_namespace(val))
             elif key in int_fields:
                 setattr(cfg, key, _parse_int(val, getattr(cfg, key)))
             elif key in float_fields:
@@ -850,6 +859,50 @@ def _parse_float(raw: Any, default: float) -> float:
         return float(raw)
     except (TypeError, ValueError):
         return default
+
+
+def _parse_skill_namespace(raw: Any) -> str | None:
+    """Where skill records live. Empty means the shared ``skill_substrate``.
+
+    A namespace carrying whitespace cannot be the name a host actually queries,
+    so it is treated as a typo and named as one rather than silently becoming a
+    namespace nobody reads.
+    """
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    if any(c.isspace() for c in s):
+        logger.warning(
+            "YANTRIKDB_SKILL_NAMESPACE=%r contains whitespace — ignoring it, "
+            "skills stay in the shared skill_substrate", raw,
+        )
+        return None
+    return s
+
+
+def _parse_skill_outcome_weight(raw: Any, default: float = 0.15) -> float:
+    """How far recorded outcomes may move ``skill_search`` order.
+
+    Bounded by construction: the boost is ``weight * (rate - 0.5) * 2 *
+    confidence``, so the maximum swing is ``±weight``. The ceiling keeps the
+    setting a nudge rather than a ranking takeover; 0.0 restores pure
+    relevance.
+    """
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        w = float(raw)
+    except (TypeError, ValueError):
+        logger.warning(
+            "YANTRIKDB_SKILL_OUTCOME_WEIGHT=%r is not a number — using %.2f", raw, default,
+        )
+        return default
+    if not (0.0 <= w <= 1.0):
+        logger.warning(
+            "YANTRIKDB_SKILL_OUTCOME_WEIGHT=%r is outside 0.0..1.0 — using %.2f", raw, default,
+        )
+        return default
+    return w
 
 
 def _resolve_config_path(hermes_home: Path | None) -> Path | None:
