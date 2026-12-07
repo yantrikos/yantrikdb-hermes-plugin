@@ -110,7 +110,11 @@ class _FakeStore:
     def recall(self, query=None, *, top_k=10, namespace=None, **kw):
         self.calls.append(("recall", {"namespace": namespace, "query": query}))
         if namespace == "outcome_substrate":
-            return []
+            # Deliberately unfiltered by skill namespace: that is the store's
+            # shape today, and the point of the isolation test.
+            return [dict(r) for r in self.rows
+                    if r["namespace"] == "outcome_substrate"
+                    and r.get("metadata", {}).get("skill_id") == query][:top_k]
         return [dict(r) for r in self.rows if r["namespace"] == namespace][:top_k]
 
 
@@ -156,7 +160,9 @@ def _wire_outcomes(engine, outcomes: dict[str, list[dict]], *, exact: bool = Tru
     if exact:
         engine.list_records.side_effect = lambda **kw: {"records": list(rows), "next_cursor": None}
     else:
-        engine.list_records.side_effect = AttributeError("engine has no list_records")
+        # A genuinely absent method, not one that raises: the plugin decides
+        # "missing API" from `getattr`, never from an exception.
+        engine.list_records = None
 
         def _recall(query=None, top_k=10, namespace=None, **kw):
             if namespace != "outcome_substrate":
@@ -606,7 +612,138 @@ class TestIncompleteScan:
         scan = client.skill_search("deploy")["outcome_scan"]
 
         assert scan["mode"] == "per_skill_recall"
-        assert scan["error"] is not None  # the TypeError that led here, named
+        assert scan["error"] is None  # nothing failed; the method simply is not there
         assert scan["complete"] is False
+        assert scan["fallback_errors"] == 0
 
 
+
+
+# ---------------------------------------------------------------------------
+# 6. The four invariants the maintainer named
+# ---------------------------------------------------------------------------
+
+class TestConfigOverlay:
+    """A JSON override must not reach a value the constructor would reject."""
+
+    def test_a_json_override_cannot_bypass_the_bound(self, client_module, tmp_path):
+        (tmp_path / "yantrikdb.json").write_text('{"skill_outcome_weight": 5.0}', encoding="utf-8")
+        cfg = client_module.YantrikDBConfig.load(hermes_home=tmp_path)
+        assert cfg.skill_outcome_weight == 0.15
+
+    def test_a_json_override_of_zero_still_disables(self, client_module, tmp_path):
+        (tmp_path / "yantrikdb.json").write_text('{"skill_outcome_weight": 0.0}', encoding="utf-8")
+        cfg = client_module.YantrikDBConfig.load(hermes_home=tmp_path)
+        assert cfg.skill_outcome_weight == 0.0
+
+    def test_a_json_namespace_with_whitespace_is_rejected_too(self, client_module, tmp_path):
+        (tmp_path / "yantrikdb.json").write_text('{"skill_namespace": "vela skills"}', encoding="utf-8")
+        assert client_module.YantrikDBConfig.load(hermes_home=tmp_path).skill_namespace is None
+
+
+class TestErrorClassification:
+    def test_a_type_error_from_a_present_method_is_a_failure(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        """A wrong call shape is this plugin's bug, not an old engine.
+
+        Treating it as "missing API" sent the caller to a sampled answer that
+        looked authoritative.
+        """
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.9)])
+        engine.list_records.side_effect = TypeError(
+            "list_records() got an unexpected keyword argument 'domain'"
+        )
+
+        scan = client.skill_search("deploy")["outcome_scan"]
+
+        assert scan["mode"] == "unavailable"
+        assert "unexpected keyword" in scan["error"]
+
+    def test_an_attribute_error_from_a_present_method_is_a_failure_too(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.9)])
+        engine.list_records.side_effect = AttributeError("'YantrikDB' object has no attribute 'records'")
+
+        assert client.skill_search("deploy")["outcome_scan"]["mode"] == "unavailable"
+
+    def test_a_failing_per_skill_recall_is_counted_not_swallowed(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.900), _hit("skill.b", 0.899)])
+        engine.list_records = None
+        engine.recall.side_effect = RuntimeError("database is locked")
+
+        scan = client.skill_search("deploy")["outcome_scan"]
+
+        assert scan["mode"] == "per_skill_recall"
+        assert scan["fallback_errors"] == 2
+        assert "2 of 2" in scan["error"]
+
+
+class TestCappedRanking:
+    def test_a_capped_read_does_not_reorder(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        """Same near-tie as test_a_near_tie_is_decided_by_history, capped.
+
+        The history that would decide the tie is only partly visible, so the
+        conservative default is relevance order — a boost here would separate
+        two skills by where their records sit in the window, not by how they
+        performed.
+        """
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.900), _hit("skill.b", 0.899)])
+        rows = [_out_row("noisy")] * 2_001
+        rows.append({"metadata": {"record_type": "skill_outcome", "skill_id": "skill.b",
+                                  "phase": "outcome", "succeeded": True}})
+        _wire_ordered_window(engine, rows)
+
+        out = client.skill_search("deploy")
+
+        assert out["outcome_scan"]["capped"] is True
+        assert [s["rid"] for s in out["skills"]] == ["rid-skill.a", "rid-skill.b"]
+        # Neither skill's history is inside the window, so neither gets a
+        # boost-and-neither-blames-the-other; the scan says why.
+        assert "outcomes" not in out["skills"][0]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="outcomes live in one global outcome_substrate and are aggregated by "
+           "skill_id alone; skill_id is unique per skill namespace, not globally. "
+           "Fixing it is a write-format decision (see docs/skill-outcome-enumeration.md).",
+)
+class TestOutcomeIdentity:
+    """Isolation: two namespaces on one store must not share a skill's history."""
+
+    def test_a_foreign_skill_namespace_does_not_contribute_outcomes(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        store = _FakeStore()
+        mock_engine_class.with_default.return_value = store
+
+        a, _ = _client(embedded_module, mock_engine_class, make_config,
+                       skill_namespace="vela:skills")
+        b, _ = _client(embedded_module, mock_engine_class, make_config,
+                       skill_namespace="other:skills")
+
+        body = "Deploy checklist: verify the lock file before restarting the gateway."
+        a.skill_define(skill_id="ops.deploy", body=body, skill_type="procedure",
+                       applies_to=["ops"], on_conflict="replace")
+        b.skill_define(skill_id="ops.deploy", body=body, skill_type="procedure",
+                       applies_to=["ops"], on_conflict="replace")
+
+        # Only A's host ever applied it. B's host never saw it run.
+        a.skill_outcome("ops.deploy", True, note="worked")
+
+        out_b = b.skill_search("deploy checklist")
+        assert out_b["total"] == 1
+        outcomes_b = out_b["skills"][0].get("outcomes")
+        assert outcomes_b is None or outcomes_b["n"] == 0, (
+            "B's ranking used A's experience of a same-named skill in another namespace"
+        )
