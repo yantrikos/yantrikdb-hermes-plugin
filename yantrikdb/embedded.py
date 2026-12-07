@@ -1458,9 +1458,14 @@ class EmbeddedYantrikDBClient:
         """
         list_records = getattr(self._db, "list_records", None)
         if list_records is None:
-            return [], {"mode": "per_skill_recall", "complete": False,
-                        "scanned": 0, "capped": False, "error": None,
-                        "fallback_errors": 0}
+            # Unreachable on an admitted engine: `list_records` exists since
+            # engine v0.7.24 and the floor is v0.12.1 (both verified against
+            # the binding's own docstring and the pin in pyproject.toml). A
+            # stub or a foreign backend can still lack it — and then there is
+            # no exact read, so this is a failure, not a licence to sample.
+            return [], {"mode": "unavailable", "complete": False,
+                        "scanned": 0, "capped": False,
+                        "error": "backend has no list_records"}
 
         records: list[dict[str, Any]] = []
         cursor: str | None = None
@@ -1491,18 +1496,50 @@ class EmbeddedYantrikDBClient:
                 )
                 return records, {"mode": "unavailable", "complete": False,
                                  "scanned": len(records), "capped": False,
-                                 "error": f"{type(exc).__name__}: {exc}",
-                                 "fallback_errors": 0}
+                                 "error": f"{type(exc).__name__}: {exc}"}
             rows = page.get("records", []) if isinstance(page, dict) else list(page or [])
             records.extend(r for r in rows if isinstance(r, dict))
             cursor = page.get("next_cursor") if isinstance(page, dict) else None
             if not cursor or not rows:
                 break
             if page_no == _OUTCOME_SCAN_MAX_PAGES - 1:
-                capped = True
+                # A full last page with a cursor is not yet evidence of more:
+                # at exactly 2,000 records the engine still hands back one. A
+                # single-row probe settles it for one row's price instead of
+                # reporting a complete read as truncated.
+                probe_kwargs = dict(kwargs, limit=1, since_rid=cursor)
+                try:
+                    probe = list_records(**probe_kwargs)
+                    beyond = bool((probe or {}).get("records") or [])
+                except Exception:
+                    beyond = True  # cannot prove completeness -> treat as capped
+                if beyond:
+                    capped = True
+                else:
+                    cursor = None
+                break
+        if capped:
+            self._log_outcome_cap_once(len(records))
         return records, {"mode": "structural", "complete": not capped,
-                         "scanned": len(records), "capped": capped, "error": None,
-                         "fallback_errors": 0}
+                         "scanned": len(records), "capped": capped, "error": None}
+
+    def _log_outcome_cap_once(self, scanned: int) -> None:
+        """Say it once, not on every turn: past the cap the re-rank stays off.
+
+        The prefetch calls `skill_search` every turn when skills and auto-attach
+        are on, so a per-call warning would be noise. Silence is worse: the
+        order would quietly stop reflecting outcomes and nothing would say why.
+        """
+        if getattr(self, "_outcome_cap_logged", False):
+            return
+        self._outcome_cap_logged = True
+        logger.warning(
+            "skill outcomes: %d records scanned and the page cap reached — "
+            "the outcome-aware order is off for this process until the store "
+            "has fewer than %d records or the exact per-skill read lands",
+            scanned, _OUTCOME_SCAN_PAGE * _OUTCOME_SCAN_MAX_PAGES,
+        )
+
 
 
     def _skill_outcome_stats(self, skill_ids: set[str]) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
@@ -1542,42 +1579,26 @@ class EmbeddedYantrikDBClient:
         records, scan = self._outcome_records()
 
         by_skill: dict[str, list[dict[str, Any]]] = {sid: [] for sid in skill_ids if sid}
-        if scan["mode"] == "structural":
-            for row in records:
-                md = self._outcome_metadata(row)
-                if md.get("record_type") != "skill_outcome":
-                    continue
-                sid = md.get("skill_id")
-                if sid in by_skill:
-                    by_skill[sid].append(md)
-        elif scan["mode"] == "per_skill_recall":
-            failed = 0
-            for sid in by_skill:
-                try:
-                    hits = self._db.recall(query=sid, top_k=25, namespace=OUTCOME_NAMESPACE)
-                except Exception as exc:  # noqa: BLE001 — counted, not swallowed
-                    # A failed per-skill recall used to `continue` silently: the
-                    # skill then looked like one with no history, which is the
-                    # same missing-data-as-no-experience mistake one level down.
-                    failed += 1
-                    logger.warning(
-                        "per-skill outcome recall failed for %s (%s: %s)",
-                        sid, type(exc).__name__, exc,
-                    )
-                    continue
-                rows = hits if isinstance(hits, list) else (hits or {}).get("results", [])
-                for row in rows:
-                    md = self._outcome_metadata(row)
-                    if md.get("record_type") == "skill_outcome" and md.get("skill_id") == sid:
-                        by_skill[sid].append(md)
-            scan["fallback_errors"] = failed
-            if failed and not scan.get("error"):
-                scan["error"] = f"{failed} of {len(by_skill)} per-skill recalls failed"
-        else:
-            # The enumeration raised. An aggregate we could not read is not an
-            # aggregate of zero, so no stats are produced and the caller keeps
-            # relevance order for this turn.
+        if scan["mode"] != "structural":
+            # No exact read means no aggregate. A sample standing in for the
+            # history is the mistake this whole surface exists to avoid.
             return {}, scan
+        for row in records:
+            md = self._outcome_metadata(row)
+            if md.get("record_type") != "skill_outcome":
+                continue
+            rec_ns = md.get("skill_namespace")
+            if rec_ns is None:
+                # Written before the namespace field existed. Such a record can
+                # only be attributed when this host is on the shared default
+                # namespace — otherwise it is some other skill space's history.
+                if self._skill_ns != SKILL_NAMESPACE:
+                    continue
+            elif rec_ns != self._skill_ns:
+                continue
+            sid = md.get("skill_id")
+            if sid in by_skill:
+                by_skill[sid].append(md)
 
         for sid, events in by_skill.items():
             if not events:
@@ -1633,20 +1654,24 @@ class EmbeddedYantrikDBClient:
         # not rank like one that worked. Bounded by sample size so a single run
         # is not a reputation; weight 0.0 restores pure relevance order.
         ids = {sid for sid in (self._record_skill_id(r) for r in items) if sid}
-        empty_scan = {"mode": "structural", "complete": True,
-                      "scanned": 0, "capped": False, "error": None,
-                      "fallback_errors": 0}
-        stats, scan = self._skill_outcome_stats(ids) if ids else ({}, empty_scan)
+        weight = float(getattr(self.config, "skill_outcome_weight", 0.15) or 0.0)
+        if not weight:
+            # Ranking is off for good: do not pay for the enumeration at all.
+            # The scan is the expensive part of a search (a full ordered read
+            # of the outcome domain), and a disabled rank cannot use it.
+            stats, scan = {}, {"mode": "disabled", "complete": True,
+                               "scanned": 0, "capped": False, "error": None}
+        else:
+            stats, scan = self._skill_outcome_stats(ids) if ids else ({}, {"mode": "structural", "complete": True, "scanned": 0, "capped": False, "error": None})
         if stats:
             for r in items:
                 r["outcomes"] = stats.get(self._record_skill_id(r) or "")
-            weight = float(getattr(self.config, "skill_outcome_weight", 0.15) or 0.0)
             # A capped read is an aggregate over *part* of the history: one
             # skill's events are all inside the window, another's are not, so a
             # boost computed from it separates the two skills by where their
             # records happen to sit, not by how they performed. Reported, not
             # ranked on — relevance order is the conservative default.
-            if weight and not scan.get("capped"):
+            if weight and scan.get("complete"):
                 def _adjusted(row: dict[str, Any]) -> float:
                     base = float(row.get("score") or 0.0)
                     st = row.get("outcomes") or {}
@@ -1738,6 +1763,11 @@ class EmbeddedYantrikDBClient:
         metadata: dict[str, Any] = {
             "record_type": "skill_outcome",
             "skill_id": skill_id,
+            # Which skill space this experience belongs to. `skill_id` is unique
+            # within a namespace, not globally: without this field two hosts on
+            # different skill namespaces but with a same-named skill share one
+            # history, and one host's failures penalise the other's ranking.
+            "skill_namespace": self._skill_ns,
             "succeeded": bool(succeeded),
             "source": "hermes",
         }

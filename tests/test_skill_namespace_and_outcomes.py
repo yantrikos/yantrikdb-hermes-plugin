@@ -18,9 +18,10 @@ engine's own behaviour is covered by the contract job.
 
 from __future__ import annotations
 
+import json
 import sys
 import types
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -92,16 +93,34 @@ class _FakeStore:
     def has_embedder(self) -> bool:
         return True
 
-    def record_text(self, body, *, namespace=None, metadata=None, **kw):
+    def record_text(self, body, *, namespace=None, metadata=None, domain=None, **kw):
         self.calls.append(("record_text", {"namespace": namespace}))
         self.rows.append({
-            "rid": f"rid-{len(self.rows) + 1}",
+            "rid": f"rid-{len(self.rows) + 1:04d}",
             "text": body,
             "score": 0.5,
             "namespace": namespace,
+            "domain": domain,
             "metadata": metadata or {},
         })
-        return f"rid-{len(self.rows)}"
+        return f"rid-{len(self.rows):04d}"
+
+    def list_records(self, *, namespace=None, domain=None, limit=50, order="desc",
+                     since_rid=None, **kw):
+        """The engine's structural query, over the same rows."""
+        self.calls.append(("list_records", {"namespace": namespace, "domain": domain}))
+        matched = [r for r in self.rows
+                   if r["namespace"] == namespace
+                   and (domain is None or r.get("domain") == domain)]
+        if order == "desc":
+            matched = list(reversed(matched))
+        if since_rid:
+            ids = [r["rid"] for r in matched]
+            matched = matched[ids.index(since_rid) + 1:] if since_rid in ids else matched
+        page = matched[:limit]
+        return {"records": [dict(r) for r in page],
+                "next_cursor": page[-1]["rid"] if len(page) == limit else None,
+                "limit": limit}
 
     def recall_text(self, query, *, top_k=10, namespace=None, **kw):
         self.calls.append(("recall_text", {"namespace": namespace}))
@@ -436,27 +455,27 @@ class TestOutcomeQueryCost:
 
         client.skill_search("deploy")
 
-        assert engine.list_records.call_count == 10
+        # 10 pages plus the one-row probe that decides whether more exists.
+        assert engine.list_records.call_count == 11
 
-    def test_the_fallback_stays_per_skill_and_sampled(
+    def test_a_disabled_rank_does_not_pay_for_the_scan(
         self, embedded_module, mock_engine_class, make_config,
     ):
-        """On an engine without list_records the cost and the sampling are named."""
-        client, engine = _client(embedded_module, mock_engine_class, make_config)
-        _wire_hits(engine, [
-            _hit("skill.a", 0.9), _hit("skill.b", 0.8), _hit("skill.c", 0.7),
-        ])
-        _wire_outcomes(engine, {}, exact=False)
+        """weight 0.0 means the enumeration is never started.
 
-        client.skill_search("deploy")
+        The scan is the expensive part of a search; a rank that is switched off
+        cannot use it, so paying for it every turn would be pure cost.
+        """
+        client, engine = _client(
+            embedded_module, mock_engine_class, make_config, skill_outcome_weight=0.0,
+        )
+        _wire_hits(engine, [_hit("skill.a", 0.9), _hit("skill.b", 0.8)])
 
-        outcome_calls = [
-            c for c in engine.recall.call_args_list
-            if c.kwargs.get("namespace") == "outcome_substrate"
-        ]
-        assert len(outcome_calls) == 3
-        assert all(c.kwargs["top_k"] == 25 for c in outcome_calls)
+        out = client.skill_search("deploy")
 
+        assert engine.list_records.call_count == 0
+        assert out["outcome_scan"] == {"mode": "disabled", "complete": True,
+                                       "scanned": 0, "capped": False, "error": None}
 
 
 # ---------------------------------------------------------------------------
@@ -521,7 +540,9 @@ def _wire_ordered_window(engine, rows: list[dict]) -> None:
     def _list_records(limit=50, order="desc", since_rid=None, **kw):
         start = 0 if not since_rid else int(str(since_rid).rsplit("-", 1)[-1])
         page = list(rows[start:start + limit])
-        nxt = f"c-{start + limit}" if start + limit < len(rows) else None
+        # The engine hands back a cursor whenever the page is FULL, not only
+        # when more exists — that is why "exactly 2,000" needs a probe.
+        nxt = f"c-{start + limit}" if len(page) == limit else None
         return {"records": page, "next_cursor": nxt}
 
     engine.list_records.side_effect = _list_records
@@ -601,20 +622,20 @@ class TestIncompleteScan:
         assert [s["rid"] for s in out["skills"]] == ["rid-skill.a", "rid-skill.b"]
         assert "outcomes" not in out["skills"][0]
 
-    def test_a_missing_api_is_distinguishable_from_a_failure(
+    def test_a_backend_without_list_records_is_unavailable_not_sampled(
         self, embedded_module, mock_engine_class, make_config,
     ):
+        """No exact read means no aggregate — never a sample standing in for it."""
         client, engine = _client(embedded_module, mock_engine_class, make_config)
-        _wire_hits(engine, [_hit("skill.a", 0.9)])
-        _wire_outcomes(engine, {"skill.a": [{"phase": "outcome", "succeeded": True}]},
-                       exact=False)
+        _wire_hits(engine, [_hit("skill.a", 0.900), _hit("skill.b", 0.899)])
+        engine.list_records = None
 
-        scan = client.skill_search("deploy")["outcome_scan"]
+        out = client.skill_search("deploy")
 
-        assert scan["mode"] == "per_skill_recall"
-        assert scan["error"] is None  # nothing failed; the method simply is not there
-        assert scan["complete"] is False
-        assert scan["fallback_errors"] == 0
+        assert out["outcome_scan"]["mode"] == "unavailable"
+        assert out["outcome_scan"]["complete"] is False
+        assert "list_records" in out["outcome_scan"]["error"]
+        assert [s["rid"] for s in out["skills"]] == ["rid-skill.a", "rid-skill.b"]
 
 
 
@@ -670,54 +691,189 @@ class TestErrorClassification:
 
         assert client.skill_search("deploy")["outcome_scan"]["mode"] == "unavailable"
 
-    def test_a_failing_per_skill_recall_is_counted_not_swallowed(
-        self, embedded_module, mock_engine_class, make_config,
-    ):
-        client, engine = _client(embedded_module, mock_engine_class, make_config)
-        _wire_hits(engine, [_hit("skill.a", 0.900), _hit("skill.b", 0.899)])
-        engine.list_records = None
-        engine.recall.side_effect = RuntimeError("database is locked")
-
-        scan = client.skill_search("deploy")["outcome_scan"]
-
-        assert scan["mode"] == "per_skill_recall"
-        assert scan["fallback_errors"] == 2
-        assert "2 of 2" in scan["error"]
-
 
 class TestCappedRanking:
     def test_a_capped_read_does_not_reorder(
         self, embedded_module, mock_engine_class, make_config,
     ):
-        """Same near-tie as test_a_near_tie_is_decided_by_history, capped.
+        """A decisive outcome inside the window, a capped scan, no reorder.
 
-        The history that would decide the tie is only partly visible, so the
-        conservative default is relevance order — a boost here would separate
-        two skills by where their records sit in the window, not by how they
-        performed.
+        The point is that the guard has teeth: skill.b's three successes *are*
+        visible (rows 0-2), so without the cap guard the near-tie would flip.
+        Removing the guard must therefore turn this test red.
         """
         client, engine = _client(embedded_module, mock_engine_class, make_config)
         _wire_hits(engine, [_hit("skill.a", 0.900), _hit("skill.b", 0.899)])
-        rows = [_out_row("noisy")] * 2_001
-        rows.append({"metadata": {"record_type": "skill_outcome", "skill_id": "skill.b",
-                                  "phase": "outcome", "succeeded": True}})
+        rows = [_out_row("skill.b")] * 3 + [_out_row("noisy")] * 1_998
         _wire_ordered_window(engine, rows)
 
         out = client.skill_search("deploy")
 
         assert out["outcome_scan"]["capped"] is True
+        by_rid = {s["rid"]: s for s in out["skills"]}
+        assert by_rid["rid-skill.b"]["outcomes"]["n"] == 3, "the evidence is inside the window"
         assert [s["rid"] for s in out["skills"]] == ["rid-skill.a", "rid-skill.b"]
-        # Neither skill's history is inside the window, so neither gets a
-        # boost-and-neither-blames-the-other; the scan says why.
-        assert "outcomes" not in out["skills"][0]
+
+    def test_a_capped_read_still_reports_but_does_not_rank(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.900), _hit("skill.b", 0.899)])
+        _wire_ordered_window(engine, [_out_row("skill.b")] * 3 + [_out_row("noisy")] * 1_998)
+
+        out = client.skill_search("deploy")
+
+        assert out["outcome_scan"]["complete"] is False
+        assert out["skills"][1]["outcomes"]["success_rate"] == 1.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="outcomes live in one global outcome_substrate and are aggregated by "
-           "skill_id alone; skill_id is unique per skill namespace, not globally. "
-           "Fixing it is a write-format decision (see docs/skill-outcome-enumeration.md).",
-)
+class TestConfidenceDamping:
+    """The boost is `weight * (rate - 0.5) * 2 * min(n/3, 1)` — n matters."""
+
+    def _run(self, embedded_module, mock_engine_class, make_config, successes: int):
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.900), _hit("skill.b", 0.780)])
+        _wire_ordered_window(engine, [_out_row("skill.b")] * successes)
+        out = client.skill_search("deploy")
+        return [s["rid"] for s in out["skills"]]
+
+    def test_one_success_cannot_overturn_a_0_12_gap(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        # +0.05 at n=1: 0.780 -> 0.830, still behind 0.900.
+        assert self._run(embedded_module, mock_engine_class, make_config, 1) == \
+            ["rid-skill.a", "rid-skill.b"]
+
+    def test_two_successes_cannot_overturn_it_either(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        # +0.10 at n=2: 0.880, still behind.
+        assert self._run(embedded_module, mock_engine_class, make_config, 2) == \
+            ["rid-skill.a", "rid-skill.b"]
+
+    def test_three_successes_reach_full_weight(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        # +0.15 at n>=3: 0.930, ahead.
+        assert self._run(embedded_module, mock_engine_class, make_config, 3) == \
+            ["rid-skill.b", "rid-skill.a"]
+
+
+class TestExactlyFullWindow:
+    def test_exactly_2000_is_complete_not_capped(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        """A full last page with a cursor is not yet evidence of more."""
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.9)])
+        _wire_ordered_window(engine, [_out_row("skill.a")] * 2_000)
+
+        scan = client.skill_search("deploy")["outcome_scan"]
+
+        assert scan["scanned"] == 2_000
+        assert scan["capped"] is False
+        assert scan["complete"] is True
+
+    def test_2001_is_capped(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.9)])
+        _wire_ordered_window(engine, [_out_row("skill.a")] * 2_001)
+
+        scan = client.skill_search("deploy")["outcome_scan"]
+
+        assert scan["scanned"] == 2_000
+        assert scan["capped"] is True
+        assert scan["complete"] is False
+
+    def test_the_cap_is_logged_once_per_process(
+        self, embedded_module, mock_engine_class, make_config, caplog,
+    ):
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.9)])
+        _wire_ordered_window(engine, [_out_row("skill.a")] * 2_001)
+
+        with caplog.at_level("WARNING"):
+            client.skill_search("deploy")
+            client.skill_search("deploy")
+            client.skill_search("deploy")
+
+        cap_logs = [r for r in caplog.records if "page cap reached" in r.getMessage()]
+        assert len(cap_logs) == 1, f"expected one cap warning across three searches, got {len(cap_logs)}"
+
+
+class TestLegacyOutcomeAttribution:
+    def test_a_default_client_ignores_outcomes_from_a_configured_namespace(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        """The legacy rule (no namespace field -> count) must not swallow
+        records that *do* carry one. This separates the two branches of the
+        filter: dropping the explicit-namespace comparison keeps this test red.
+        """
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.899)])
+        foreign = {"metadata": {"record_type": "skill_outcome", "skill_id": "skill.a",
+                                "skill_namespace": "vela:skills",
+                                "phase": "outcome", "succeeded": True}}
+        _wire_ordered_window(engine, [foreign] * 3)
+
+        out = client.skill_search("deploy")
+
+        assert "outcomes" not in out["skills"][0], (
+            "a record that names another skill namespace was counted as this host's"
+        )
+
+    def test_a_default_client_counts_legacy_records_without_a_namespace(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        """Records written before the field existed stay attributable on the
+        default namespace — otherwise every existing store would lose its history."""
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.899)])
+        _wire_ordered_window(engine, [_out_row("skill.a")] * 3)
+
+        out = client.skill_search("deploy")
+
+        assert out["skills"][0]["outcomes"]["n"] == 3
+
+
+class TestOutcomeWriteCarriesTheNamespace:
+    def test_an_outcome_is_visible_inside_its_namespace_and_nowhere_else(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        """Round-trip: what a host writes, the same host (and its peers) read.
+
+        Without this, dropping the field from `skill_outcome` stays green —
+        the legacy rule would keep attributing records that no longer say
+        where they came from.
+        """
+        store = _FakeStore()
+        mock_engine_class.with_default.return_value = store
+
+        a1, _ = _client(embedded_module, mock_engine_class, make_config,
+                        skill_namespace="vela:skills")
+        a2, _ = _client(embedded_module, mock_engine_class, make_config,
+                        skill_namespace="vela:skills")
+        b, _ = _client(embedded_module, mock_engine_class, make_config,
+                       skill_namespace="other:skills")
+        body = "Deploy checklist: verify the lock file before restarting the gateway."
+        for c in (a1, a2, b):
+            c.skill_define(skill_id="ops.deploy", body=body, skill_type="procedure",
+                           applies_to=["ops"], on_conflict="replace")
+
+        a1.skill_outcome("ops.deploy", True, note="worked")
+
+        same = a2.skill_search("deploy checklist")["skills"][0]
+        assert same.get("outcomes") and same["outcomes"]["n"] == 1, (
+            "a peer on the same skill namespace must see the experience"
+        )
+        other = b.skill_search("deploy checklist")["skills"][0]
+        assert other.get("outcomes") is None or other["outcomes"]["n"] == 0, (
+            "a host on another skill namespace must not see it"
+        )
+
+
 class TestOutcomeIdentity:
     """Isolation: two namespaces on one store must not share a skill's history."""
 
@@ -747,3 +903,56 @@ class TestOutcomeIdentity:
         assert outcomes_b is None or outcomes_b["n"] == 0, (
             "B's ranking used A's experience of a same-named skill in another namespace"
         )
+
+
+# ---------------------------------------------------------------------------
+# 7. The aggregate has to reach the agent, not stop at the client
+# ---------------------------------------------------------------------------
+
+class TestToolOutput:
+    def test_outcome_scan_and_outcomes_reach_the_tool_result(self, provider_module, monkeypatch):
+        """A scan the agent cannot see is a scan that does not exist.
+
+        `_do_skill_search` used to rebuild a fixed dict and drop both fields.
+        """
+        monkeypatch.setenv("YANTRIKDB_SKILLS_ENABLED", "true")
+        p = provider_module.YantrikDBMemoryProvider()
+        client = MagicMock()
+        client.skill_search.return_value = {
+            "skills": [{
+                "rid": "r1", "text": "body", "score": 0.9,
+                "metadata": {"skill_id": "ops.deploy"},
+                "outcomes": {"n": 3, "success_rate": 1.0, "phase": "outcome",
+                             "by_phase": {"outcome": {"n": 3, "ok": 3}}, "complete": True},
+            }],
+            "total": 1,
+            "outcome_scan": {"mode": "structural", "complete": True,
+                             "scanned": 3, "capped": False, "error": None},
+        }
+        with patch.object(provider_module, "make_backend", return_value=client):
+            p.initialize("s1", agent_workspace="ws", agent_identity="coder", platform="cli")
+
+        out = json.loads(p.handle_tool_call("yantrikdb_skill_search", {"query": "deploy"}))
+
+        assert out["outcome_scan"]["mode"] == "structural"
+        assert out["outcome_scan"]["scanned"] == 3
+        assert out["skills"][0]["outcomes"]["n"] == 3
+
+    def test_a_capped_scan_is_visible_in_the_tool_result(self, provider_module, monkeypatch):
+        monkeypatch.setenv("YANTRIKDB_SKILLS_ENABLED", "true")
+        p = provider_module.YantrikDBMemoryProvider()
+        client = MagicMock()
+        client.skill_search.return_value = {
+            "skills": [{"rid": "r1", "text": "body", "score": 0.9,
+                        "metadata": {"skill_id": "ops.deploy"}}],
+            "total": 1,
+            "outcome_scan": {"mode": "structural", "complete": False,
+                             "scanned": 2000, "capped": True, "error": None},
+        }
+        with patch.object(provider_module, "make_backend", return_value=client):
+            p.initialize("s1", agent_workspace="ws", agent_identity="coder", platform="cli")
+
+        out = json.loads(p.handle_tool_call("yantrikdb_skill_search", {"query": "deploy"}))
+
+        assert out["outcome_scan"]["capped"] is True
+        assert "outcomes" not in out["skills"][0]
