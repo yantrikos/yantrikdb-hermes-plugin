@@ -22,6 +22,37 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 - Over `YANTRIKDB_MODE=http`, `keep_winner` and `dismiss` still fail: the
   server passes the name to the engine as it is.
 
+## [Unreleased] — inspect and correct a memory by rid
+
+### Added — #113
+
+- **`yantrikdb_get_memory`** returns one memory by its rid, whatever its
+  consolidation status, for a rid an agent already holds from
+  `yantrikdb_conflicts`, `yantrikdb_links`, a trigger or a task. An unknown rid
+  answers `found: false` rather than an error.
+- **`yantrikdb_correct`** corrects a memory in place: new text, merged
+  metadata, or a new importance or valence, with a required reason. The rid
+  and creation time are kept and a revision row records the prior state, so
+  a fact that was wrong no longer needs forget plus remember.
+- Both are limited to the session's own namespaces: its derived namespace,
+  its base, and the fallback namespaces recall reads. A record in another
+  namespace is reported exactly like a missing one, and a refused correction
+  writes nothing.
+- Both are embedded-only. With `YANTRIKDB_MODE=http` they return a tool error
+  that does not count toward the circuit breaker.
+
+## [Unreleased] — recall scope fields
+
+### Added — #110
+
+- **Each `yantrikdb_recall` hit carries `namespace`, `current_status` and
+  `superseded_by`.** Two hits from different memory areas were
+  indistinguishable, and a superseded record looked like an active one. The
+  values are passed through from the engine's hit, with no lookup and no
+  default: a field the backend did not send is `null`. Over
+  `YANTRIKDB_MODE=http` the server's `/v1/recall` sends `namespace` but not
+  the other two, so those stay `null` there.
+
 ## [Unreleased] — write outcomes
 
 ### Added — #127
