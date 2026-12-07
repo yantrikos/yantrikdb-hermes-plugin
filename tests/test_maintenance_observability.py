@@ -1,0 +1,206 @@
+"""Periodic maintenance must say why it did not run, and how it ended.
+
+Before this change every gate in `_maybe_run_periodic_maintenance` returned
+silently, and the caller claimed the cadence slot *before* starting the pass.
+A skipped pass, a failed pass and an idle feature all looked the same from the
+outside — the same blind spot issue #87 fixed one layer lower (a failed think()
+logged at DEBUG for a month).
+
+The state machine is deliberately small: idle | skipped | running | completed |
+failed, plus `_maintenance_skip_reason` naming the gate.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+CADENCE = 40
+MIN_INTERVAL = 1800
+
+
+@pytest.fixture
+def mock_client(client_module) -> MagicMock:
+    c = MagicMock(spec=client_module.YantrikDBClient)
+    c.health.return_value = {"status": "ok"}
+    c.think.return_value = {"consolidation_count": 0, "conflicts_found": 0}
+    return c
+
+
+def _provider(provider_module, mock_client, monkeypatch, home: Path):
+    monkeypatch.setenv("YANTRIKDB_MODE", "http")
+    monkeypatch.setenv("YANTRIKDB_TOKEN", "ydb_test")
+    monkeypatch.setenv("YANTRIKDB_MAINTENANCE_CADENCE_TURNS", str(CADENCE))
+    monkeypatch.setenv("YANTRIKDB_MAINTENANCE_MIN_INTERVAL_SECONDS", str(MIN_INTERVAL))
+    p = provider_module.YantrikDBMemoryProvider()
+    with patch.object(provider_module, "make_backend", return_value=mock_client):
+        p.initialize("s1", agent_workspace="ws", agent_identity="coder",
+                     platform="cli", hermes_home=str(home))
+    return p
+
+
+def _open_floor(p) -> None:
+    """Make the wall-clock gate deterministic.
+
+    ``_last_maintenance_at`` starts at 0.0 and the gate compares it with
+    ``time.monotonic()``. On a freshly booted CI runner the uptime is smaller
+    than the minimum interval, so "no pass yet" reads as "a pass just
+    happened" — the test would measure the host, not the code.
+    """
+    p._last_maintenance_at = time.monotonic() - (MIN_INTERVAL + 60)
+
+
+def _tick(p, turn: int):
+    p._turn_number = turn
+    p._maybe_run_periodic_maintenance()
+    thread = p._maintenance_thread
+    if thread is not None:
+        thread.join(timeout=2)
+
+
+def test_below_cadence_names_its_gate(provider_module, mock_client, monkeypatch, tmp_path):
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    _tick(p, 1)
+    assert p._maintenance_state == "skipped"
+    assert p._maintenance_skip_reason == "below_cadence"
+
+
+def test_skip_reason_is_logged_once_per_session(provider_module, mock_client, monkeypatch, tmp_path, caplog):
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    with caplog.at_level(logging.INFO):
+        for turn in range(1, 11):
+            _tick(p, turn)
+
+    lines = [r for r in caplog.records if "periodic maintenance skipped: below_cadence" in r.getMessage()]
+    assert len(lines) == 1, f"expected one INFO line per session, got {len(lines)}"
+    assert lines[0].levelno == logging.INFO
+
+
+def test_cron_session_names_its_gate(provider_module, mock_client, monkeypatch, tmp_path):
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    p._cron_skipped = True
+    _tick(p, 100)
+    assert p._maintenance_skip_reason == "cron_session"
+
+
+def test_open_breaker_names_its_gate(provider_module, mock_client, monkeypatch, tmp_path):
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    p._breaker_open = lambda: True
+    _open_floor(p)
+    _tick(p, CADENCE)
+    assert p._maintenance_skip_reason == "breaker_open"
+
+
+def test_completed_pass_is_recorded(provider_module, mock_client, monkeypatch, tmp_path):
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    p._run_maintenance = lambda reason: True
+    _open_floor(p)
+    _tick(p, CADENCE)
+    assert p._maintenance_state == "completed"
+    assert p._maintenance_skip_reason == ""
+    assert p._last_maintenance_turn == CADENCE
+
+
+def test_failed_pass_releases_the_turn_slot(provider_module, mock_client, monkeypatch, tmp_path):
+    """The slot is claimed before the pass starts; a failure must give it back."""
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    p._run_maintenance = lambda reason: False
+    _open_floor(p)
+    before_at = p._last_maintenance_at
+
+    _tick(p, CADENCE)
+
+    assert p._maintenance_state == "failed"
+    assert p._last_maintenance_turn == 0, "a failed pass must not consume the cadence slot"
+    assert p._last_maintenance_at > before_at, "the wall-clock floor must still advance, or retries would spin"
+
+
+def test_failure_state_survives_into_the_next_turn(provider_module, mock_client, monkeypatch, tmp_path):
+    """A failed pass is not overwritten by 'below cadence' until the next gate run."""
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    p._run_maintenance = lambda reason: False
+    _open_floor(p)
+    _tick(p, CADENCE)
+    assert p._maintenance_state == "failed"
+
+    # The next turn is throttled by the interval, and says so.
+    _tick(p, CADENCE + 1)
+    assert p._maintenance_state == "skipped"
+    assert p._maintenance_skip_reason == "min_interval"
+
+
+def _blocked_failing_pass(p, turn: int = CADENCE):
+    """Start a pass that fails only once the test lets it finish."""
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_failure(reason):
+        started.set()
+        assert release.wait(5), "the test never released the pass"
+        return False
+
+    p._run_maintenance = slow_failure
+    # A previous pass that succeeded: without one, `prev_turn` is 0 and a stale
+    # restore is indistinguishable from the reset it overwrites.
+    p._last_maintenance_turn = turn - CADENCE
+    p._turn_number = turn
+    p._maybe_run_periodic_maintenance()
+    assert started.wait(2), "the pass never started"
+    return release
+
+
+def _new_session(p, provider_module, mock_client, home):
+    with patch.object(provider_module, "make_backend", return_value=mock_client):
+        p.initialize(
+            "s2", agent_workspace="ws", agent_identity="coder",
+            platform="cli", hermes_home=str(home),
+        )
+
+
+def test_a_failed_pass_does_not_restore_a_reset_marker(provider_module, mock_client, monkeypatch, tmp_path):
+    """The pass can outlive its session; the new session's reset must win.
+
+    `initialize()` resets `_last_maintenance_turn` to 0 (#134). A pass from the
+    previous session that fails afterwards used to write `prev_turn` back, so
+    the new session started at a stale cadence position and its periodic pass
+    stayed blocked for the rest of the process — exactly the symptom #134 fixed.
+    Measured on the seven-PR merge: the marker read 110 after the reset to 0.
+    """
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    _open_floor(p)
+    release = _blocked_failing_pass(p, turn=2 * CADENCE)
+
+    _new_session(p, provider_module, mock_client, tmp_path)
+    assert p._last_maintenance_turn == 0, "initialize() did not reset the marker"
+
+    release.set()
+    p._maintenance_thread.join(timeout=2)
+
+    assert p._maintenance_state == "failed"
+    assert p._last_maintenance_turn == 0, "a stale marker was written back over the reset"
+
+
+def test_the_guard_does_not_trust_the_turn_number_alone(provider_module, mock_client, monkeypatch, tmp_path):
+    """After a few turns the new session holds the same number again.
+
+    A value comparison alone would then conclude "still mine" and write the old
+    session's marker back. The generation counter is what distinguishes them.
+    """
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    _open_floor(p)
+    release = _blocked_failing_pass(p, turn=2 * CADENCE)
+
+    _new_session(p, provider_module, mock_client, tmp_path)
+    # The new session reaches the very number the old pass claimed.
+    p._last_maintenance_turn = 2 * CADENCE
+
+    release.set()
+    p._maintenance_thread.join(timeout=2)
+
+    assert p._maintenance_state == "failed"
+    assert p._last_maintenance_turn == 2 * CADENCE, "the old generation overwrote the new session's marker"
