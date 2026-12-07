@@ -3986,8 +3986,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
         )
         self._record_success()
         skills = resp.get("skills") or resp.get("results") or []
-        compact = [
-            {
+        compact = []
+        for s in skills:
+            item = {
                 "rid": s.get("rid"),
                 "skill_id": (s.get("metadata") or {}).get("skill_id"),
                 "skill_type": (s.get("metadata") or {}).get("skill_type"),
@@ -3997,9 +3998,17 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 "source": (s.get("metadata") or {}).get("source"),
                 "why_retrieved": s.get("why_retrieved") or [],
             }
-            for s in skills
-        ]
-        return json.dumps({"count": len(compact), "skills": compact})
+            # The aggregate behind the order, when there is one. Without it the
+            # caller cannot tell "no history" from "history outside the window".
+            if s.get("outcomes") is not None:
+                item["outcomes"] = s["outcomes"]
+            compact.append(item)
+        payload: dict[str, Any] = {"count": len(compact), "skills": compact}
+        # Always passed through: the order may have been computed from a
+        # partial read, and that is the caller's business to see.
+        if resp.get("outcome_scan") is not None:
+            payload["outcome_scan"] = resp["outcome_scan"]
+        return json.dumps(payload)
 
     def _do_skill_define(self, args: dict[str, Any]) -> str:
         skill_id = (args.get("skill_id") or "").strip()
