@@ -153,6 +153,12 @@ SKILL_NAMESPACE = "skill_substrate"
 # which single namespace its skill tools query.
 SKILL_NAMESPACE_DEFAULT = SKILL_NAMESPACE
 OUTCOME_NAMESPACE = "outcome_substrate"
+# Exact enumeration of outcome records (engine `list_records`, schema v32):
+# page size and a hard page cap. 200 rows * 10 pages bounds the scan at 2,000
+# outcome records per search; the cap is named in `_skill_outcome_stats`
+# because silently truncating an aggregate would silently distort a ranking.
+_OUTCOME_SCAN_PAGE = 200
+_OUTCOME_SCAN_MAX_PAGES = 10
 
 
 def validate_skill_define_args(
@@ -1413,6 +1419,57 @@ class EmbeddedYantrikDBClient:
         md = md if isinstance(md, dict) else {}
         return record.get("skill_id") or md.get("skill_id")
 
+    @staticmethod
+    def _outcome_metadata(row: dict[str, Any]) -> dict[str, Any]:
+        """metadata of a row, parsed if the engine returned it as JSON text."""
+        import json as _json
+        md = row.get("metadata")
+        if isinstance(md, str):
+            try:
+                md = _json.loads(md)
+            except Exception:
+                md = {}
+        return md if isinstance(md, dict) else {}
+
+    def _outcome_records(self, skill_ids: set[str]) -> list[dict[str, Any]] | None:
+        """Every outcome record for the given skills, or None if the engine cannot enumerate.
+
+        Uses the engine's structural query (`list_records`, schema v32) with
+        `domain="skill_outcome"` — an exact, keyset-paginated enumeration. This
+        is the counterpart to what recall structurally cannot do: a similarity
+        search returns the 25 *most similar* events, not the whole history, and
+        one such search per skill made a search over N skills an N+1.
+
+        None means the engine is too old to expose `list_records`; the caller
+        then falls back to the per-skill recall.
+        """
+        list_records = getattr(self._db, "list_records", None)
+        if list_records is None:
+            return None
+        records: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(_OUTCOME_SCAN_MAX_PAGES):
+            kwargs: dict[str, Any] = {
+                "namespace": OUTCOME_NAMESPACE,
+                "domain": "skill_outcome",
+                "limit": _OUTCOME_SCAN_PAGE,
+                "order": "desc",
+            }
+            if cursor:
+                kwargs["since_rid"] = cursor
+            try:
+                page = list_records(**kwargs)
+            except (AttributeError, TypeError):
+                return None
+            except Exception:
+                return None
+            rows = page.get("records", []) if isinstance(page, dict) else list(page or [])
+            records.extend(r for r in rows if isinstance(r, dict))
+            cursor = page.get("next_cursor") if isinstance(page, dict) else None
+            if not cursor or not rows:
+                break
+        return records
+
     def _skill_outcome_stats(self, skill_ids: set[str]) -> dict[str, dict[str, Any]]:
         """Aggregate recorded outcomes per skill id.
 
@@ -1421,30 +1478,50 @@ class EmbeddedYantrikDBClient:
         counting all three would reinforce one success up to three times. The
         strongest phase present decides the rate; every phase is reported so the
         aggregation stays auditable.
+
+        Cost. Preferred path: one `list_records` page per 200 outcome records in
+        `outcome_substrate`, capped at 10 pages (2,000 records) — exact, not
+        sampled, and independent of how many skills the search returned. On an
+        engine without `list_records` the fallback is one `recall` per skill id,
+        which is N+1 queries *and* a sample: the 25 most similar events for that
+        id, not its history. Both the cap and the fallback are visible here on
+        purpose — the aggregate decides a ranking, so a silent truncation would
+        be a silent ranking error.
+
+        Over HTTP the server has no structural route in this plugin, so the
+        fallback applies; `domain` already scopes the enumeration exactly, which
+        is why no shared semantic recall is used: one recall over all ids would
+        still return a ranked sample, only with the sampling moved one level up.
         """
-        import json as _json
         precedence = ("later_confirmation", "outcome", "execution")
         stats: dict[str, dict[str, Any]] = {}
-        for sid in skill_ids:
-            if not sid:
-                continue
-            try:
-                hits = self._db.recall(query=sid, top_k=25, namespace=OUTCOME_NAMESPACE)
-            except Exception:
-                continue
-            rows = hits if isinstance(hits, list) else (hits or {}).get("results", [])
-            events: list[dict[str, Any]] = []
-            for row in rows:
-                md = row.get("metadata")
-                if isinstance(md, str):
-                    try:
-                        md = _json.loads(md)
-                    except Exception:
-                        md = {}
-                md = md if isinstance(md, dict) else {}
-                if md.get("record_type") != "skill_outcome" or md.get("skill_id") != sid:
+        if not skill_ids:
+            return stats
+
+        records = self._outcome_records(skill_ids)
+
+        by_skill: dict[str, list[dict[str, Any]]] = {sid: [] for sid in skill_ids if sid}
+        if records is not None:
+            for row in records:
+                md = self._outcome_metadata(row)
+                if md.get("record_type") != "skill_outcome":
                     continue
-                events.append(md)
+                sid = md.get("skill_id")
+                if sid in by_skill:
+                    by_skill[sid].append(md)
+        else:
+            for sid in by_skill:
+                try:
+                    hits = self._db.recall(query=sid, top_k=25, namespace=OUTCOME_NAMESPACE)
+                except Exception:
+                    continue
+                rows = hits if isinstance(hits, list) else (hits or {}).get("results", [])
+                for row in rows:
+                    md = self._outcome_metadata(row)
+                    if md.get("record_type") == "skill_outcome" and md.get("skill_id") == sid:
+                        by_skill[sid].append(md)
+
+        for sid, events in by_skill.items():
             if not events:
                 continue
             by_phase: dict[str, list[bool]] = {}
@@ -1459,6 +1536,7 @@ class EmbeddedYantrikDBClient:
                 "by_phase": {p: {"n": len(v), "ok": sum(1 for x in v if x)} for p, v in by_phase.items()},
             }
         return stats
+
 
     def skill_search(
         self,
