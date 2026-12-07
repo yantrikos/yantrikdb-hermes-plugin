@@ -22,6 +22,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 - Both are embedded-only. With `YANTRIKDB_MODE=http` they return a tool error
   that does not count toward the circuit breaker.
 
+## [Unreleased] — recall scope fields
+
+### Added — #110
+
+- **Each `yantrikdb_recall` hit carries `namespace`, `current_status` and
+  `superseded_by`.** Two hits from different memory areas were
+  indistinguishable, and a superseded record looked like an active one. The
+  values are passed through from the engine's hit, with no lookup and no
+  default: a field the backend did not send is `null`. Over
+  `YANTRIKDB_MODE=http` the server's `/v1/recall` sends `namespace` but not
+  the other two, so those stay `null` there.
+
 ## [Unreleased] — write outcomes
 
 ### Added — #127
