@@ -3,6 +3,25 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [Unreleased] — conflict resolution strategies
+
+### Fixed — #131
+
+- **`yantrikdb_resolve_conflict` accepts every strategy it advertises.** It
+  passed the name to the engine untouched, and the engine knows only
+  `keep_a`, `keep_b`, `keep_both` and `merge`, so `keep_winner` and `dismiss`
+  always failed and a false positive could not be closed. In embedded mode,
+  `keep_winner` is now sent as `keep_a` or `keep_b` by the side `winner_rid`
+  is on (a rid that is not part of the conflict is refused), and `dismiss`
+  calls the engine's `dismiss_conflict`, refusing a conflict that is no
+  longer open. `keep_a` and `keep_b` are now advertised too, and the schema
+  lists the six names as an `enum`.
+- **An unknown strategy is a client error.** It is refused before any
+  backend call, with a message naming the accepted values, and no longer
+  counts toward the circuit breaker.
+- Over `YANTRIKDB_MODE=http`, `keep_winner` and `dismiss` still fail: the
+  server passes the name to the engine as it is.
+
 ## [Unreleased] — inspect and correct a memory by rid
 
 ### Added — #113

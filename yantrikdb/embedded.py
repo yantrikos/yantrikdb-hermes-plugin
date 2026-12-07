@@ -39,6 +39,7 @@ from .client import (
     YantrikDBError,
     YantrikDBServerError,
     YantrikDBTransientError,
+    check_resolve_strategy,
     truncate_text,
 )
 
@@ -1035,9 +1036,33 @@ class EmbeddedYantrikDBClient:
         new_text: str | None = None,
         resolution_note: str | None = None,
     ) -> dict[str, Any]:
+        # #131: the tool's vocabulary is not the engine's. Refuse an unknown
+        # name here, and translate the two the engine does not know.
+        check_resolve_strategy(strategy)
+        engine_strategy = strategy
+        if strategy in ("keep_winner", "dismiss"):
+            try:
+                conflict = self._db.get_conflict(conflict_id)
+            except Exception as e:
+                raise _map_engine_error("resolve_conflict", e) from e
+            if not conflict:
+                raise YantrikDBClientError(
+                    f"resolve_conflict failed: conflict not found: {conflict_id}"
+                )
+            if strategy == "dismiss":
+                return self._dismiss_conflict(conflict_id, conflict, resolution_note)
+            # keep_winner -> keep_a / keep_b by the side winner_rid is on. Left
+            # to the engine, any other rid "wins" and memory_a is tombstoned.
+            sides = {conflict.get("memory_a"): "keep_a", conflict.get("memory_b"): "keep_b"}
+            if not winner_rid or winner_rid not in sides:
+                raise YantrikDBClientError(
+                    f"resolve_conflict failed: winner_rid {winner_rid!r} is not one "
+                    f"of conflict {conflict_id}'s memories: {[*sides]}"
+                )
+            engine_strategy = sides[winner_rid]
         kwargs: dict[str, Any] = {
             "conflict_id": conflict_id,
-            "strategy": strategy,
+            "strategy": engine_strategy,
         }
         if winner_rid:
             kwargs["winner_rid"] = winner_rid
@@ -1050,8 +1075,25 @@ class EmbeddedYantrikDBClient:
         except Exception as e:
             raise _map_engine_error("resolve_conflict", e) from e
         if isinstance(out, dict):
-            return out
+            return {**out, "strategy": strategy}
         return {"conflict_id": conflict_id, "strategy": strategy}
+
+    def _dismiss_conflict(
+        self, conflict_id: str, conflict: dict[str, Any], note: str | None,
+    ) -> dict[str, Any]:
+        """Close a false positive; both memories stay. The engine's
+        ``dismiss_conflict`` is silent on a conflict that is no longer open,
+        so that is refused here instead of reported as a dismissal."""
+        status = conflict.get("status") or "open"
+        if status != "open":
+            raise YantrikDBClientError(
+                f"resolve_conflict failed: conflict {conflict_id} is already {status}"
+            )
+        try:
+            self._db.dismiss_conflict(conflict_id, note=note or None)
+        except Exception as e:
+            raise _map_engine_error("resolve_conflict", e) from e
+        return {"conflict_id": conflict_id, "strategy": "dismiss"}
 
     # -- Graph --------------------------------------------------------
 

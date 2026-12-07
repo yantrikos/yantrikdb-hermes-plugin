@@ -78,6 +78,7 @@ except ImportError:
 
 from .client import (
     DEFAULT_NAMESPACE,
+    RESOLVE_STRATEGIES,
     YantrikDBAuthError,
     YantrikDBClient,
     YantrikDBClientError,
@@ -85,6 +86,7 @@ from .client import (
     YantrikDBError,
     YantrikDBServerError,
     YantrikDBTransientError,
+    check_resolve_strategy,
     truncate_text,
 )
 from .embedded import make_backend
@@ -518,6 +520,8 @@ RESOLVE_CONFLICT_SCHEMA = {
     "description": (
         "Resolve a contradiction from yantrikdb_conflicts. Strategies: "
         "'keep_winner' (pick the winner_rid, tombstone the other), "
+        "'keep_a' / 'keep_b' (keep the conflict's memory_a / memory_b, "
+        "tombstone the other), "
         "'merge' (emit a merged new_text, tombstone both), "
         "'keep_both' (record both as context-dependent), "
         "'dismiss' (close without action, e.g. false positive)."
@@ -528,11 +532,15 @@ RESOLVE_CONFLICT_SCHEMA = {
             "conflict_id": {"type": "string", "description": "Id from yantrikdb_conflicts."},
             "strategy": {
                 "type": "string",
-                "description": "One of: keep_winner, merge, keep_both, dismiss.",
+                "enum": list(RESOLVE_STRATEGIES),
+                "description": f"One of: {', '.join(RESOLVE_STRATEGIES)}.",
             },
             "winner_rid": {
                 "type": "string",
-                "description": "Required for 'keep_winner'. The rid to preserve.",
+                "description": (
+                    "Required for 'keep_winner'. The rid to preserve: the "
+                    "conflict's memory_a or memory_b."
+                ),
             },
             "new_text": {
                 "type": "string",
@@ -3317,6 +3325,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return tool_error(
                 "Missing required parameters: conflict_id, strategy"
             )
+        # #131: a name outside the vocabulary is a caller mistake. Typed, so
+        # the dispatcher shapes it and it never reaches the breaker.
+        check_resolve_strategy(strategy)
         if strategy == "keep_winner" and not args.get("winner_rid"):
             return tool_error("strategy='keep_winner' requires winner_rid")
         if strategy == "merge" and not args.get("new_text"):
