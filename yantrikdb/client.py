@@ -836,6 +836,11 @@ class YantrikDBConfig:
                     setattr(cfg, key, _parse_float(val, current))
                 else:
                     setattr(cfg, key, val)
+        # The overlay writes through the generic parsers, which coerce but do
+        # not know any field's bounds — a yantrikdb.json with
+        # "skill_outcome_weight": 5.0 bypassed the ceiling that __post_init__
+        # enforces on construction. Normalise once more, after the last write.
+        cfg.__post_init__()
         return cfg
 
 
