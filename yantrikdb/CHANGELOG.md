@@ -3,6 +3,57 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [Unreleased]
+
+### Skill order now reflects recorded outcomes (#115) — **on by default**
+
+- `skill_search` folds the outcome history of each returned skill into its
+  order with `skill_outcome_weight` (default **0.15**). This changes the order
+  every existing caller sees once outcomes have been recorded — a skill that
+  failed every time it was applied no longer ranks like one that worked.
+- **To turn it off**, set `YANTRIKDB_SKILL_OUTCOME_WEIGHT=0.0` (env) or
+  `"skill_outcome_weight": 0.0` in `yantrikdb.json`. `skill_search` then
+  returns pure relevance order exactly as before.
+- The change is bounded: the boost is `weight * (rate - 0.5) * 2 * confidence`
+  with `confidence = min(n/3, 1)`, so the maximum swing is ±0.15. A 0.33
+  relevance gap is not overturned; a near-tie is decided by history.
+- Phases are not additive. `execution`, `outcome` and `later_confirmation`
+  would count one success up to three times, so the strongest phase present
+  decides the rate and every phase stays visible in `by_phase`.
+
+### Skill records can live in a namespace the host reads (#115)
+
+- `skill_define`/`skill_search` wrote to and read from the shared
+  `skill_substrate`, which a recall chain scoped to the host's own namespace
+  never queries — a skill written today was not a candidate tomorrow.
+- New `skill_namespace` setting (`YANTRIKDB_SKILL_NAMESPACE`, or
+  `"skill_namespace"` in `yantrikdb.json`). Unset keeps the old behaviour.
+  Setting it changes only where *this* client writes and which single
+  namespace its skill tools query; it widens no read scope.
+- A value containing whitespace is rejected with a warning rather than
+  becoming a namespace no reader queries.
+
+### Outcome aggregation is exact, not sampled
+
+- `_skill_outcome_stats` enumerated outcomes with one similarity `recall` per
+  returned skill (`top_k=25`, ranked by similarity) — N+1 queries whose
+  sample was the 25 *most similar* events, not the history.
+- It now uses the engine's structural query (`list_records`, schema v32) with
+  `domain="skill_outcome"`: exact, keyset-paginated, 200 rows per page and
+  capped at 10 pages (2,000 records per search). Engines without
+  `list_records` fall back to the per-skill recall; both the cap and the
+  fallback are named in the method's docstring, because an aggregate that
+  silently truncates silently distorts a ranking.
+
+### Tests
+
+- `tests/test_skill_namespace_and_outcomes.py` (23 cases): namespace default
+  and override, cross-namespace invisibility on a shared store, phase
+  precedence, weight 0.0, near-tie vs. 0.33 gap, the confidence ceiling, query
+  cost, cursor pagination, the page cap, the fallback path, and both
+  environment variables including their validation.
+
+
 ## [0.29.0] — 2026-11-28 — engine 0.24.x, recall labels reach the engine, write provenance
 
 ### Engine 0.24.x admitted
