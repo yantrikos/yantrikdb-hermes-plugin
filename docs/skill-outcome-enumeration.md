@@ -18,25 +18,9 @@ it an epistemic object, not a convenience index:
 3. **Completeness** — missing data must never read as "no experience".
 4. **Reliability** — a failed or partial query must not be used as a verdict.
 
-Invariant 2 is **violated today** and not fixed here (see §2a). Invariants 1, 3
-and 4 are what the `outcome_scan` reporting exists for.
-
-## 2a. Open finding: outcomes are not scoped by skill namespace
-
-Skills can live in a configured `skill_namespace`; outcomes always go to the
-single `outcome_substrate`, and the aggregate filters on `metadata.skill_id`
-alone. `skill_id` is unique *within* a namespace, not globally, so two hosts
-with different skill namespaces and a same-named skill share one history.
-
-Pinned as an `xfail(strict=True)` reproducer
-(`TestOutcomeIdentity::test_a_foreign_skill_namespace_does_not_contribute_outcomes`):
-host A applies `ops.deploy`, host B never does, and B's ranking still sees A's
-success. Strict xfail so a fix turns the test green *and* fails the suite until
-the test is flipped.
-
-Fixing it is a write-format decision — e.g. record `skill_namespace` in the
-outcome metadata and key the aggregate on `(namespace, skill_id)`, with a dual
-read for records written before the change. Not done here.
+All four are now held by code: 1 and 2 by the `skill_namespace` field in the
+outcome metadata (§2a), 3 and 4 by `outcome_scan` and by refusing to rank on a
+partial read (§3, §3a).
 
 ## 1. The contract that holds
 
@@ -76,6 +60,18 @@ the ranking with no outcomes, indistinguishable from a skill nobody ever applied
 carries `complete`. A capped read is a degraded order, and the caller can see it.
 It is still a partial aggregate — visibility is not a fix.
 
+## 2a. Outcomes are scoped by skill namespace
+
+`skill_outcome()` writes `skill_namespace` into the outcome metadata, and the
+aggregate matches on it. Records written before the field existed carry none and
+stay attributable **only** on the shared default namespace — a host on a
+configured namespace ignores them, because they cannot be proven to be its own.
+No migration, no rewrite.
+
+Pinned by `TestOutcomeIdentity` (two hosts, same `skill_id`, different namespaces,
+one shared store) and `TestOutcomeWriteCarriesTheNamespace` (round trip: a peer
+on the same namespace sees the outcome, a host on another does not).
+
 ## 3. A runtime failure is not a missing API
 
 The first version caught `AttributeError`/`TypeError` separately and called that
@@ -84,15 +80,14 @@ call shape is wrong — so a bug in this plugin could hide behind "old engine" a
 quietly serve a sampled answer. Whether the API exists is now answered by
 `getattr` alone:
 
-- `list_records` absent (old engine) → `mode="per_skill_recall"`, the sampled
-  fallback, `complete=False`, `error=None` (nothing failed).
+- `list_records` absent → `mode="unavailable"` with the reason. **The sampled
+  per-skill recall fallback has been removed**: `list_records` exists with the
+  same signature from engine v0.7.24, and the plugin's floor is v0.12.1, so it
+  could never run on a supported version — it only made a missing method look
+  survivable.
 - anything raised → `mode="unavailable"`, `error` set, **no re-rank**, one
   WARNING. That includes `TypeError` and `AttributeError`, so a wrong kwarg is
   loud instead of lucky.
-
-A failed **per-skill recall** used to `continue` silently, which is the same
-missing-data-as-no-experience mistake one level down. Failures are counted in
-`scan["fallback_errors"]` and named in `error`.
 
 ## 3a. `capped` disables the re-rank
 
@@ -129,6 +124,20 @@ solution; the cap stays and is reported instead.
 
 **F. Time window via `since_rid`.** Rids are UUIDv7, so a rid bounds time. Useful
 for "outcomes since X", useless against displacement. Not a substitute.
+
+## 4a. What it costs while it runs
+
+Measured on 0.26.0: a capped scan of a 2,000-record domain takes about 121 ms,
+against about 10 ms for a plain recall. Skill search with auto-attach runs every
+turn through the prefetch, so the scan is paid per turn while the re-rank is on.
+
+- `skill_outcome_weight: 0.0` skips the scan entirely (`mode="disabled"`) — no
+  cost, no aggregate.
+- While the re-rank is on, the cost grows with the **outcome domain**, not with
+  the number of skills returned. That is the remaining scaling finding: the only
+  way to make it independent of the domain is an exact per-skill read (§4).
+- Past 2,000 records the scan costs the same and the order stops changing, which
+  is why the cap is logged once per process.
 
 ## 5. Recommendation
 

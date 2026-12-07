@@ -21,6 +21,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   would count one success up to three times, so the strongest phase present
   decides the rate and every phase stays visible in `by_phase`.
 
+### Both settings are embedded-mode only
+
+- `skill_namespace` and `skill_outcome_weight` are read by
+  `EmbeddedYantrikDBClient`. The HTTP client (`YantrikDBClient`) sends no skill
+  namespace and does not re-rank, so over `YANTRIKDB_MODE=http` both are inert:
+  skills go to the server's default namespace and the order is plain relevance.
+  A server-side equivalent is a separate change.
+
 ### Skill records can live in a namespace the host reads (#115)
 
 - `skill_define`/`skill_search` wrote to and read from the shared
@@ -52,15 +60,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   `scanned`, `capped` and `error`; every skill's `outcomes` carries `complete`.
   A capped read is a degraded order and the caller can see it instead of
   inferring it from a skill that looks like it has no history.
-- **A runtime failure no longer looks like a missing API.** Only an absent
-  `list_records` (old engine) falls back to the sampled per-skill recall, and
-  says so in `error`. Whether the API exists is decided by `getattr`, not by an
-  exception — a `TypeError` from a *present* method (a wrong kwarg in this
-  plugin) used to be read as "old engine" and quietly produced a sampled answer.
-  Every raised read now returns `mode="unavailable"`, logs one WARNING and
-  applies **no** re-rank: an aggregate that could not be read is not an
-  aggregate of zero. A failed per-skill recall is counted in
-  `scan["fallback_errors"]` instead of `continue`-ing silently.
+- **The sampled per-skill recall fallback is gone.** `list_records` exists with
+  the same signature in every admitted engine (introduced in engine v0.7.24;
+  the floor in `pyproject.toml` is v0.12.1), so the fallback could never run on
+  a supported version — it only made a missing method look survivable. A
+  backend that genuinely lacks it now reports `mode="unavailable"` with the
+  reason, and nothing is sampled in its place.
+- **Every raised read is a failure.** `AttributeError`/`TypeError` are no longer
+  read as "missing API" (a wrong kwarg in this plugin used to hide behind "old
+  engine" and serve a sampled answer); existence is decided by `getattr`. A
+  raised read returns `mode="unavailable"`, logs one WARNING and applies **no**
+  re-rank: an aggregate that could not be read is not an aggregate of zero.
+- **Exactly 2,000 is complete, not capped.** A full last page always comes back
+  with a cursor, so the cap is settled by a one-row probe rather than assumed.
+- **`skill_outcome_weight: 0.0` skips the scan entirely.** The enumeration is
+  the expensive part of a search (~121 ms on a 2,000-record domain, against
+  ~10 ms for a plain recall) and a disabled rank cannot use it; `outcome_scan`
+  reports `mode="disabled"`.
+- **A capped scan is logged once per process.** Past the cap the order silently
+  stops reflecting outcomes; a per-call warning would be noise on the prefetch
+  path, silence would be worse.
 - **A capped read does not reorder.** Visibility is not enough: with a truncated
   window one skill's history is inside it and another's is not, so a boost
   separates them by where their records sit, not by how they performed.
@@ -70,17 +89,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   that `__post_init__` enforces on construction. `load()` now normalises once
   more after the last write, and a regression test pins it.
 
-### Open finding — invariant not yet kept
+### Outcomes are now scoped by skill namespace
 
-- **Outcomes are not scoped by skill namespace.** A skill lives in the
-  configured `skill_namespace`; its outcomes always go to the single
-  `outcome_substrate`, and the aggregate keys on `metadata.skill_id` alone. Two
-  hosts with different skill namespaces and a same-named skill therefore share
-  one history. Reproduced as `xfail(strict=True)` in
-  `TestOutcomeIdentity::test_a_foreign_skill_namespace_does_not_contribute_outcomes`.
-  Fixing it is a write-format decision (record the namespace in the outcome
-  metadata, key on `(namespace, skill_id)`, dual read during migration) and is
-  **not** in this PR. See `docs/skill-outcome-enumeration.md` §2a.
+- `skill_outcome()` records `skill_namespace` in the outcome metadata, and the
+  aggregate matches on it. Two hosts on different skill namespaces with a
+  same-named skill no longer share a history — previously one host's three
+  failures penalised the other's ranking by −0.15.
+- Records written before the field existed carry none. They stay attributable
+  **only** on the shared default namespace (`skill_substrate`); a host on a
+  configured namespace ignores them, because they cannot be proven to be its
+  own. Nothing is rewritten.
+- `TestOutcomeIdentity` is a regular regression test now, not an `xfail`, and
+  `TestOutcomeWriteCarriesTheNamespace` pins the round trip (a peer on the same
+  namespace sees the outcome, a host on another does not).
 
 
 
