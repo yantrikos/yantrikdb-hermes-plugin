@@ -1431,24 +1431,40 @@ class EmbeddedYantrikDBClient:
                 md = {}
         return md if isinstance(md, dict) else {}
 
-    def _outcome_records(self, skill_ids: set[str]) -> list[dict[str, Any]] | None:
-        """Every outcome record for the given skills, or None if the engine cannot enumerate.
+    def _outcome_records(self) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Every outcome record in the substrate, plus how complete the read was.
 
         Uses the engine's structural query (`list_records`, schema v32) with
-        `domain="skill_outcome"` — an exact, keyset-paginated enumeration. This
-        is the counterpart to what recall structurally cannot do: a similarity
-        search returns the 25 *most similar* events, not the whole history, and
-        one such search per skill made a search over N skills an N+1.
+        `domain="skill_outcome"` — an exact, keyset-paginated enumeration, the
+        counterpart to what a similarity search structurally cannot do.
 
-        None means the engine is too old to expose `list_records`; the caller
-        then falls back to the per-skill recall.
+        The scan is global rather than per skill: the engine offers no
+        `skill_id` filter, so this is one ordered read of the whole domain,
+        capped at `_OUTCOME_SCAN_MAX_PAGES`. **The cap is a real limit, not a
+        safeguard**: with `order="desc"` a high-volume skill can fill every page
+        and push another skill's (older) history out of the window — the same
+        displacement a sampled recall caused, one level up. The returned `scan`
+        reports that rather than hiding it, and `skill_search` surfaces it.
+
+        Three outcomes, deliberately distinguished:
+
+        - engine has no `list_records` (old version): `mode="per_skill_recall"`,
+          the sampled fallback, `complete=False` by construction.
+        - the read raised at runtime: `mode="unavailable"`, `error` set. The
+          caller must **not** re-rank on that — an aggregate we could not read
+          is not an aggregate of zero. Only a genuinely missing API falls back.
+        - the read finished: `mode="structural"`, `capped` says whether the page
+          cap stopped it early and `complete` is `not capped`.
         """
         list_records = getattr(self._db, "list_records", None)
         if list_records is None:
-            return None
+            return [], {"mode": "per_skill_recall", "complete": False,
+                        "scanned": 0, "capped": False, "error": None}
+
         records: list[dict[str, Any]] = []
         cursor: str | None = None
-        for _ in range(_OUTCOME_SCAN_MAX_PAGES):
+        capped = False
+        for page_no in range(_OUTCOME_SCAN_MAX_PAGES):
             kwargs: dict[str, Any] = {
                 "namespace": OUTCOME_NAMESPACE,
                 "domain": "skill_outcome",
@@ -1459,19 +1475,40 @@ class EmbeddedYantrikDBClient:
                 kwargs["since_rid"] = cursor
             try:
                 page = list_records(**kwargs)
-            except (AttributeError, TypeError):
-                return None
-            except Exception:
-                return None
+            except (AttributeError, TypeError) as exc:
+                # The attribute exists but is not the shape we expect: an older
+                # or different engine build. That is missing support, not a
+                # transient failure — fall back, and say so.
+                return [], {"mode": "per_skill_recall", "complete": False,
+                            "scanned": len(records), "capped": False, "error": str(exc)}
+            except Exception as exc:  # noqa: BLE001 — deliberate: surfaced, not swallowed
+                logger.warning(
+                    "outcome enumeration failed (%s: %s) after %d records — "
+                    "skill_search keeps relevance order this turn",
+                    type(exc).__name__, exc, len(records),
+                )
+                return records, {"mode": "unavailable", "complete": False,
+                                 "scanned": len(records), "capped": False,
+                                 "error": f"{type(exc).__name__}: {exc}"}
             rows = page.get("records", []) if isinstance(page, dict) else list(page or [])
             records.extend(r for r in rows if isinstance(r, dict))
             cursor = page.get("next_cursor") if isinstance(page, dict) else None
             if not cursor or not rows:
                 break
-        return records
+            if page_no == _OUTCOME_SCAN_MAX_PAGES - 1:
+                capped = True
+        return records, {"mode": "structural", "complete": not capped,
+                         "scanned": len(records), "capped": capped, "error": None}
 
-    def _skill_outcome_stats(self, skill_ids: set[str]) -> dict[str, dict[str, Any]]:
-        """Aggregate recorded outcomes per skill id.
+
+    def _skill_outcome_stats(self, skill_ids: set[str]) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+        """Aggregate recorded outcomes per skill id, and report how complete the read was.
+
+        The second return value is the `scan` from `_outcome_records`: mode,
+        row count, whether the page cap truncated the read, and any error. A
+        caller that re-ranks must look at it — a capped or failed read is an
+        aggregate over *part* of the history, and ranking on it silently is how
+        a low-volume skill looks like a skill with no outcomes.
 
         Phases are not additive. `execution` says the skill ran, `outcome` says
         the result was right, `later_confirmation` says it helped later —
@@ -1479,29 +1516,29 @@ class EmbeddedYantrikDBClient:
         strongest phase present decides the rate; every phase is reported so the
         aggregation stays auditable.
 
-        Cost. Preferred path: one `list_records` page per 200 outcome records in
-        `outcome_substrate`, capped at 10 pages (2,000 records) — exact, not
-        sampled, and independent of how many skills the search returned. On an
-        engine without `list_records` the fallback is one `recall` per skill id,
-        which is N+1 queries *and* a sample: the 25 most similar events for that
-        id, not its history. Both the cap and the fallback are visible here on
-        purpose — the aggregate decides a ranking, so a silent truncation would
-        be a silent ranking error.
+        Cost. One ordered read of the whole `skill_outcome` domain in
+        `outcome_substrate`, 200 rows per page, capped at 10 pages (2,000
+        records) — independent of how many skills the search returned, which is
+        what the N+1 used to be. The cap is a real limit: the engine has no
+        `skill_id` filter, so a busy skill can fill the window and push an older
+        one out. `scan["capped"]` reports exactly that.
 
         Over HTTP the server has no structural route in this plugin, so the
-        fallback applies; `domain` already scopes the enumeration exactly, which
-        is why no shared semantic recall is used: one recall over all ids would
-        still return a ranked sample, only with the sampling moved one level up.
+        per-skill recall fallback applies; `domain` already scopes the
+        enumeration exactly, which is why no shared semantic recall is used: one
+        recall over all ids would still return a ranked sample, only with the
+        sampling moved one level up.
         """
         precedence = ("later_confirmation", "outcome", "execution")
         stats: dict[str, dict[str, Any]] = {}
         if not skill_ids:
-            return stats
+            return stats, {"mode": "structural", "complete": True,
+                           "scanned": 0, "capped": False, "error": None}
 
-        records = self._outcome_records(skill_ids)
+        records, scan = self._outcome_records()
 
         by_skill: dict[str, list[dict[str, Any]]] = {sid: [] for sid in skill_ids if sid}
-        if records is not None:
+        if scan["mode"] == "structural":
             for row in records:
                 md = self._outcome_metadata(row)
                 if md.get("record_type") != "skill_outcome":
@@ -1509,7 +1546,7 @@ class EmbeddedYantrikDBClient:
                 sid = md.get("skill_id")
                 if sid in by_skill:
                     by_skill[sid].append(md)
-        else:
+        elif scan["mode"] == "per_skill_recall":
             for sid in by_skill:
                 try:
                     hits = self._db.recall(query=sid, top_k=25, namespace=OUTCOME_NAMESPACE)
@@ -1520,6 +1557,11 @@ class EmbeddedYantrikDBClient:
                     md = self._outcome_metadata(row)
                     if md.get("record_type") == "skill_outcome" and md.get("skill_id") == sid:
                         by_skill[sid].append(md)
+        else:
+            # The enumeration raised. An aggregate we could not read is not an
+            # aggregate of zero, so no stats are produced and the caller keeps
+            # relevance order for this turn.
+            return {}, scan
 
         for sid, events in by_skill.items():
             if not events:
@@ -1534,8 +1576,11 @@ class EmbeddedYantrikDBClient:
                 "success_rate": (sum(1 for v in vals if v) / len(vals)) if vals else None,
                 "phase": best,
                 "by_phase": {p: {"n": len(v), "ok": sum(1 for x in v if x)} for p, v in by_phase.items()},
+                # Per skill, so a caller can tell "no outcomes" from "not in the
+                # window". Only meaningful together with the scan it came from.
+                "complete": scan["complete"],
             }
-        return stats
+        return stats, scan
 
 
     def skill_search(
@@ -1572,7 +1617,9 @@ class EmbeddedYantrikDBClient:
         # not rank like one that worked. Bounded by sample size so a single run
         # is not a reputation; weight 0.0 restores pure relevance order.
         ids = {sid for sid in (self._record_skill_id(r) for r in items) if sid}
-        stats = self._skill_outcome_stats(ids) if ids else {}
+        empty_scan = {"mode": "structural", "complete": True,
+                      "scanned": 0, "capped": False, "error": None}
+        stats, scan = self._skill_outcome_stats(ids) if ids else ({}, empty_scan)
         if stats:
             for r in items:
                 r["outcomes"] = stats.get(self._record_skill_id(r) or "")
@@ -1587,7 +1634,9 @@ class EmbeddedYantrikDBClient:
                     confidence = min(n / 3.0, 1.0)
                     return base + weight * (float(rate) - 0.5) * 2.0 * confidence
                 items.sort(key=_adjusted, reverse=True)
-        return {"skills": items, "total": len(items)}
+        # Always reported: a capped or failed read is an aggregate over part of
+        # the history, and the order above was computed from it.
+        return {"skills": items, "total": len(items), "outcome_scan": scan}
 
     def skill_define(
         self,
