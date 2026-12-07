@@ -269,7 +269,7 @@ class TestOutcomeStats:
             {"phase": "outcome", "succeeded": True},
         ]})
 
-        stats = client._skill_outcome_stats({"skill.a"})
+        stats, _ = client._skill_outcome_stats({"skill.a"})
 
         assert stats["skill.a"]["phase"] == "outcome"
         assert stats["skill.a"]["n"] == 3
@@ -286,7 +286,7 @@ class TestOutcomeStats:
             {"phase": "later_confirmation", "succeeded": True},
         ]})
 
-        stats = client._skill_outcome_stats({"skill.a"})
+        stats, _ = client._skill_outcome_stats({"skill.a"})
 
         assert stats["skill.a"]["phase"] == "later_confirmation"
         assert stats["skill.a"]["success_rate"] == 1.0
@@ -410,7 +410,7 @@ class TestOutcomeQueryCost:
         ]
         engine.list_records.side_effect = lambda **kw: pages.pop(0)
 
-        stats = client._skill_outcome_stats({"skill.a"})
+        stats, _ = client._skill_outcome_stats({"skill.a"})
 
         assert stats["skill.a"]["n"] == 1
         assert engine.list_records.call_count == 2
@@ -487,4 +487,126 @@ class TestFromEnv:
     def test_a_non_numeric_weight_falls_back(self, client_module, monkeypatch):
         monkeypatch.setenv("YANTRIKDB_SKILL_OUTCOME_WEIGHT", "high")
         assert client_module.YantrikDBConfig.from_env().skill_outcome_weight == 0.15
+
+    def test_direct_construction_is_validated_too(self, client_module):
+        """The rule lives in __post_init__, so code-built configs obey it as well."""
+        assert client_module.YantrikDBConfig(skill_outcome_weight=5).skill_outcome_weight == 0.15
+        assert client_module.YantrikDBConfig(skill_outcome_weight=-1).skill_outcome_weight == 0.15
+        assert client_module.YantrikDBConfig(skill_outcome_weight="0.3").skill_outcome_weight == 0.3
+        assert client_module.YantrikDBConfig(skill_namespace="  ").skill_namespace is None
+        assert client_module.YantrikDBConfig(skill_namespace="v1 ").skill_namespace == "v1"
+
+
+# ---------------------------------------------------------------------------
+# 5. A partial read must be visible, not inferred
+# ---------------------------------------------------------------------------
+
+def _out_row(skill_id: str, phase: str = "outcome", ok: bool = True) -> dict:
+    return {"metadata": {"record_type": "skill_outcome", "skill_id": skill_id,
+                         "phase": phase, "succeeded": ok}}
+
+
+def _wire_ordered_window(engine, rows: list[dict]) -> None:
+    """list_records honouring limit + keyset cursor over a fixed order.
+
+    `rows` is the order the engine would return: newest first for the plugin's
+    `order="desc"`.
+    """
+    def _list_records(limit=50, order="desc", since_rid=None, **kw):
+        start = 0 if not since_rid else int(str(since_rid).rsplit("-", 1)[-1])
+        page = list(rows[start:start + limit])
+        nxt = f"c-{start + limit}" if start + limit < len(rows) else None
+        return {"records": page, "next_cursor": nxt}
+
+    engine.list_records.side_effect = _list_records
+
+
+class TestIncompleteScan:
+    def test_a_busy_skill_can_push_another_out_of_the_window(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        """Reproducer for the >2000 displacement.
+
+        2,000 records for a noisy skill and 100 for a quiet one, newest first:
+        the 10-page window holds exactly the noisy history, so the quiet skill
+        arrives at the ranking with no outcomes at all — indistinguishable from
+        a skill nobody ever applied. Before this change that was silent.
+        """
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("noisy", 0.900), _hit("quiet", 0.899)])
+        _wire_ordered_window(engine, [_out_row("noisy")] * 2_000 + [_out_row("quiet")] * 100)
+
+        out = client.skill_search("deploy")
+
+        by_rid = {s["rid"]: s for s in out["skills"]}
+        assert by_rid["rid-noisy"]["outcomes"]["n"] >= 1
+        assert by_rid["rid-quiet"].get("outcomes") is None, (
+            "the quiet skill's history fell outside the window"
+        )
+        # ... and the caller can see why.
+        assert out["outcome_scan"]["capped"] is True
+        assert out["outcome_scan"]["complete"] is False
+
+    def test_the_scan_reports_what_it_actually_read(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.9)])
+        _wire_ordered_window(engine, [_out_row("skill.a")] * 2_001)
+
+        out = client.skill_search("deploy")
+
+        scan = out["outcome_scan"]
+        assert scan["mode"] == "structural"
+        assert scan["scanned"] == 2_000
+        assert scan["capped"] is True
+
+    def test_a_complete_read_is_reported_as_complete(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.9)])
+        _wire_ordered_window(engine, [_out_row("skill.a")] * 5)
+
+        scan = client.skill_search("deploy")["outcome_scan"]
+
+        assert scan["complete"] is True
+        assert scan["capped"] is False
+        assert scan["scanned"] == 5
+
+    def test_a_runtime_error_does_not_fall_back_silently(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        """A broken read is not a missing API, and it is not an empty history.
+
+        It must not be papered over with the sampled recall: the caller keeps
+        relevance order and sees why.
+        """
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.900), _hit("skill.b", 0.899)])
+        engine.list_records.side_effect = RuntimeError("database is locked")
+
+        out = client.skill_search("deploy")
+
+        assert out["outcome_scan"]["mode"] == "unavailable"
+        assert "database is locked" in out["outcome_scan"]["error"]
+        assert out["outcome_scan"]["complete"] is False
+        # No re-rank on an unreadable aggregate.
+        assert [s["rid"] for s in out["skills"]] == ["rid-skill.a", "rid-skill.b"]
+        assert "outcomes" not in out["skills"][0]
+
+    def test_a_missing_api_is_distinguishable_from_a_failure(
+        self, embedded_module, mock_engine_class, make_config,
+    ):
+        client, engine = _client(embedded_module, mock_engine_class, make_config)
+        _wire_hits(engine, [_hit("skill.a", 0.9)])
+        _wire_outcomes(engine, {"skill.a": [{"phase": "outcome", "succeeded": True}]},
+                       exact=False)
+
+        scan = client.skill_search("deploy")["outcome_scan"]
+
+        assert scan["mode"] == "per_skill_recall"
+        assert scan["error"] is not None  # the TypeError that led here, named
+        assert scan["complete"] is False
+
 
