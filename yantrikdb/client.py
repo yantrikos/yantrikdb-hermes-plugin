@@ -548,6 +548,17 @@ class YantrikDBConfig:
     surface_agenda: bool = True
     agenda_max_items: int = 5
 
+    def __post_init__(self) -> None:
+        """Normalise the skill settings regardless of where they came from.
+
+        `from_env` and the `yantrikdb.json` overlay each parsed their own way and
+        a direct `YantrikDBConfig(skill_outcome_weight=5)` was not checked at
+        all. One place owns the rule now; the parsers are idempotent, so the
+        three entry points cannot disagree.
+        """
+        self.skill_namespace = _parse_skill_namespace(self.skill_namespace)
+        self.skill_outcome_weight = _parse_skill_outcome_weight(self.skill_outcome_weight)
+
     @classmethod
     def from_env(cls) -> YantrikDBConfig:
         return cls(
