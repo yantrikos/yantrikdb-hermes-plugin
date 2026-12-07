@@ -5122,16 +5122,16 @@ class YantrikDBMemoryProvider(MemoryProvider):
             # would otherwise look like a completed one to the next turn. Give
             # the turn slot back; the wall-clock floor keeps retries throttled.
             #
-            # Only if the marker is still the one this pass claimed. A pass can
+            # Only if no new session has started since the claim. A pass can
             # outlive its session: `initialize()` resets the marker to 0 for the
             # new session, and writing `prev_turn` back afterwards would hand
             # that session a stale cadence position — the exact symptom #134
-            # fixed. The generation check is needed on its own, because the new
-            # session can hold the same number again after a few turns.
-            if (
-                getattr(self, "_session_generation", 0) == claimed_generation
-                and self._last_maintenance_turn == claimed_turn
-            ):
+            # fixed. The generation is the whole guard: `initialize()` is the
+            # only writer besides the claim and always bumps it, and no second
+            # claim can happen while this pass's thread is alive. A turn-number
+            # comparison would add nothing, and could not tell sessions apart
+            # once the new one reaches the same number.
+            if getattr(self, "_session_generation", 0) == claimed_generation:
                 self._last_maintenance_turn = prev_turn
                 logger.warning(
                     "YantrikDB periodic maintenance did not complete — turn slot released, "
