@@ -518,7 +518,7 @@ class EmbeddedYantrikDBClient:
 
                     if not os.path.isfile(mod_file):
                         raise YantrikDBError(
-                            f"YANTRIKDB_EMBEDDER_FILE={mod_file!r} does not exist"
+                            f"YANTRIKDB_EMBEDDER_FILE='{mod_file}' does not exist"
                         )
                     _spec = _ilu.spec_from_file_location(mod_path, mod_file)
                     if _spec is None or _spec.loader is None:
@@ -1298,9 +1298,9 @@ class EmbeddedYantrikDBClient:
                 content,
                 max_turns=int(max_turns),
             )
-        except AttributeError:
-            raise
         except Exception as e:
+            # Includes AttributeError from inside the engine: it is mapped like
+            # every other failure, not treated as a missing capability.
             raise _map_engine_error("record_turn", e) from e
         return {"recorded": True, "role": role}
 
