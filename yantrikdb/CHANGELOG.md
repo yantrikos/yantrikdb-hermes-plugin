@@ -3,6 +3,25 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [Unreleased] — inspect and correct a memory by rid
+
+### Added — #113
+
+- **`yantrikdb_get_memory`** returns one memory by its rid, whatever its
+  consolidation status, for a rid an agent already holds from
+  `yantrikdb_conflicts`, `yantrikdb_links`, a trigger or a task. An unknown rid
+  answers `found: false` rather than an error.
+- **`yantrikdb_correct`** corrects a memory in place: new text, merged
+  metadata, or a new importance or valence, with a required reason. The rid
+  and creation time are kept and a revision row records the prior state, so
+  a fact that was wrong no longer needs forget plus remember.
+- Both are limited to the session's own namespaces: its derived namespace,
+  its base, and the fallback namespaces recall reads. A record in another
+  namespace is reported exactly like a missing one, and a refused correction
+  writes nothing.
+- Both are embedded-only. With `YANTRIKDB_MODE=http` they return a tool error
+  that does not count toward the circuit breaker.
+
 ## [Unreleased] — recall scope fields
 
 ### Added — #110
