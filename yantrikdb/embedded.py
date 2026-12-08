@@ -1659,8 +1659,11 @@ class EmbeddedYantrikDBClient:
             # Ranking is off for good: do not pay for the enumeration at all.
             # The scan is the expensive part of a search (a full ordered read
             # of the outcome domain), and a disabled rank cannot use it.
-            stats, scan = {}, {"mode": "disabled", "complete": True,
-                               "scanned": 0, "capped": False, "error": None}
+            stats: dict[str, dict[str, Any]] = {}
+            scan: dict[str, Any] = {
+                "mode": "disabled", "complete": True,
+                "scanned": 0, "capped": False, "error": None,
+            }
         else:
             stats, scan = self._skill_outcome_stats(ids) if ids else ({}, {"mode": "structural", "complete": True, "scanned": 0, "capped": False, "error": None})
         if stats:
