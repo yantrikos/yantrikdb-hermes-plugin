@@ -234,6 +234,23 @@ def test_keep_winner_keeps_the_named_memory_and_tombstones_the_other(fresh, winn
     assert store.status() == "resolved"
 
 
+def test_the_losing_side_of_a_resolved_conflict_is_no_longer_readable(fresh):
+    """The trade-off of hiding tombstoned records: the engine tombstones a
+    conflict's loser, so after keep_winner its text is gone from get_memory too.
+    Before resolution both sides are active and readable. Read through the
+    embedded client with the records' own namespace: this fixture's provider is
+    scoped to its derived namespace, not to where the conflict was seeded."""
+    store = fresh()
+    if not hasattr(store.db, "get_memory"):
+        pytest.skip("the fake engine has no rid point-read")
+    client = store.provider._client
+    get = lambda rid: client.get_memory(rid, allowed={NAMESPACE})  # noqa: E731
+    assert "text" in get(store.rid_b)
+    assert store.resolve("keep_winner", winner_rid=store.rid_a)["ok"] is True
+    assert get(store.rid_b) == {"rid": store.rid_b, "consolidation_status": "tombstoned"}
+    assert "text" in get(store.rid_a)
+
+
 def test_keep_winner_refuses_a_rid_that_is_not_part_of_the_conflict(fresh):
     """Handed to the engine, a foreign winner_rid tombstones memory_a."""
     store = fresh()

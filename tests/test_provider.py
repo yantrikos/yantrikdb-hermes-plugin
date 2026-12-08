@@ -1636,6 +1636,7 @@ class TestGetMemory:
     def test_dispatches_and_returns_the_record(self, provider, mock_client):
         mock_client.get_memory.return_value = {
             "rid": "r-1", "text": "Redis is the cache layer.",
+            "consolidation_status": "active",
         }
         out = provider.handle_tool_call("yantrikdb_get_memory", {"rid": "r-1"})
         mock_client.get_memory.assert_called_once()
@@ -1657,6 +1658,42 @@ class TestGetMemory:
         out = provider.handle_tool_call("yantrikdb_get_memory", {"rid": "  "})
         mock_client.get_memory.assert_not_called()
         assert "Missing required parameter: rid" in json.loads(out)["error"]
+
+    def test_a_tombstoned_record_from_any_backend_never_reaches_the_agent(
+        self, provider, mock_client
+    ):
+        # The provider gates too, so a backend that returns the whole row
+        # (this mock does) still cannot hand forgotten text to the agent.
+        mock_client.get_memory.return_value = {
+            "rid": "r-1", "text": "the forgotten secret",
+            "metadata": {"note": "canary-metadata-5521"},
+            "consolidation_status": "tombstoned",
+        }
+        out = provider.handle_tool_call("yantrikdb_get_memory", {"rid": "r-1"})
+        parsed = json.loads(out)
+        assert parsed["found"] is False
+        assert parsed["consolidation_status"] == "tombstoned"
+        assert "memory" not in parsed
+        assert "forgotten secret" not in out and "canary-metadata-5521" not in out
+
+    @pytest.mark.parametrize("status", ["weird_future_status", None])
+    def test_an_unknown_or_missing_status_fails_closed(
+        self, provider, mock_client, status
+    ):
+        record = {"rid": "r-1", "text": "not for you"}
+        if status is not None:
+            record["consolidation_status"] = status
+        mock_client.get_memory.return_value = record
+        out = provider.handle_tool_call("yantrikdb_get_memory", {"rid": "r-1"})
+        parsed = json.loads(out)
+        assert parsed["found"] is False
+        assert parsed["consolidation_status"] == (status or "unknown")
+        assert "not for you" not in out
+
+    def test_schema_no_longer_promises_every_status(self, provider_module):
+        description = provider_module.GET_MEMORY_SCHEMA["description"]
+        assert "whatever its consolidation status" not in description
+        assert "tombstoned" in description
 
     def test_http_transport_fails_as_a_typed_tool_error(self, provider_module):
         client = provider_module.YantrikDBClient(
@@ -2936,7 +2973,8 @@ class TestNamespaceBoundary:
     def test_own_namespace_record_is_returned(self, provider_module):
         client = self._client(
             provider_module, "ns-b", {"rid": "r-1", "namespace": "ns-b",
-                                      "text": "mine"},
+                                      "text": "mine",
+                                      "consolidation_status": "active"},
         )
         got = client.get_memory("r-1")
         assert got is not None and got["text"] == "mine"
@@ -2948,6 +2986,36 @@ class TestNamespaceBoundary:
             provider_module, "ns-b", {"rid": "r-1", "text": "unscoped"},
         )
         assert client.get_memory("r-1") is None
+
+    def test_a_consolidated_record_is_returned_whole(self, provider_module):
+        client = self._client(
+            provider_module, "ns-b",
+            {"rid": "r-1", "namespace": "ns-b", "text": "merged away",
+             "consolidation_status": "consolidated", "consolidated_into": "r-9"},
+        )
+        got = client.get_memory("r-1")
+        assert got["text"] == "merged away" and got["consolidated_into"] == "r-9"
+
+    @pytest.mark.parametrize("status", ["tombstoned", "weird_future_status", None])
+    def test_any_other_status_leaves_only_rid_and_status(self, provider_module, status):
+        record = {"rid": "r-1", "namespace": "ns-b", "text": "forgotten",
+                  "metadata": {"k": "v"}}
+        if status is not None:
+            record["consolidation_status"] = status
+        client = self._client(provider_module, "ns-b", record)
+        assert client.get_memory("r-1") == {
+            "rid": "r-1", "consolidation_status": status or "unknown",
+        }
+
+    def test_a_foreign_tombstoned_record_is_still_just_missing(self, provider_module):
+        client = self._client(
+            provider_module, "ns-b",
+            {"rid": "r-1", "namespace": "ns-a", "text": "theirs",
+             "consolidation_status": "tombstoned"},
+        )
+        assert client.get_memory("r-1") is None, (
+            "the namespace check comes first: no status leaks across namespaces"
+        )
 
 
 @pytest.mark.skipif(
@@ -3004,6 +3072,59 @@ class TestDerivedNamespaceOwnership:
             "yantrikdb_get_memory", {"rid": rid},
         ))
         assert got["found"] is False, got
+
+    @staticmethod
+    def _shape(raw: str) -> set[str]:
+        return set(json.loads(raw)) - {"ts"}
+
+    def test_a_forgotten_record_reads_back_without_its_content(
+        self, provider_module, tmp_path, monkeypatch
+    ):
+        p = self._provider(provider_module, tmp_path, monkeypatch)
+        p._session_id = "session-canary-4417"  # stamped into the record's metadata
+        rid = json.loads(p.handle_tool_call(
+            "yantrikdb_remember", {"text": "My bank PIN hint is the cat's birthday."},
+        ))["rid"]
+        # Positive control: both canaries are readable before the forget, so
+        # their absence afterwards is the gate working, not a missing field.
+        before = p.handle_tool_call("yantrikdb_get_memory", {"rid": rid})
+        assert "PIN hint" in before and "session-canary-4417" in before, before
+        assert json.loads(p.handle_tool_call("yantrikdb_forget", {"rid": rid}))["ok"]
+        raw = p.handle_tool_call("yantrikdb_get_memory", {"rid": rid})
+        got = json.loads(raw)
+        assert got["found"] is False and got["consolidation_status"] == "tombstoned", got
+        assert "memory" not in got
+        assert "PIN hint" not in raw and "session-canary-4417" not in raw
+
+        # correct() is refused by the engine, revives nothing, leaks nothing.
+        fixed = json.loads(p.handle_tool_call(
+            "yantrikdb_correct",
+            {"rid": rid, "reason": "probe", "new_text": "My bank PIN hint is the dog's birthday."},
+        ))
+        assert fixed["ok"] is False, fixed
+        again = p.handle_tool_call("yantrikdb_get_memory", {"rid": rid})
+        assert "birthday" not in again
+        recalled = json.loads(p.handle_tool_call(
+            "yantrikdb_recall", {"query": "bank PIN hint", "top_k": 3},
+        ))
+        assert not any("PIN" in (h.get("text") or "") for h in recalled.get("results", []))
+
+    def test_another_identitys_forgotten_record_looks_like_no_record(
+        self, provider_module, tmp_path, monkeypatch
+    ):
+        other = self._provider(provider_module, tmp_path, monkeypatch, identity="other")
+        rid = json.loads(other.handle_tool_call(
+            "yantrikdb_remember", {"text": "another identity's forgotten note"},
+        ))["rid"]
+        other.handle_tool_call("yantrikdb_forget", {"rid": rid})
+
+        p = self._provider(provider_module, tmp_path, monkeypatch)
+        foreign = p.handle_tool_call("yantrikdb_get_memory", {"rid": rid})
+        unknown = p.handle_tool_call(
+            "yantrikdb_get_memory", {"rid": "0190aaaa-0000-7000-8000-000000000000"},
+        )
+        assert json.loads(foreign)["found"] is False
+        assert self._shape(foreign) == self._shape(unknown), (foreign, unknown)
 
 @pytest.mark.skipif(
     not _engine_available(),
@@ -3075,3 +3196,110 @@ class TestCorrect:
         with pytest.raises(provider_module.YantrikDBClientError) as exc:
             client.correct("r-1", "why not")
         assert "embedded" in str(exc.value)
+
+
+@pytest.mark.skipif(
+    not _engine_available(),
+    reason="native yantrikdb engine wheel not installed",
+)
+class TestEngineWithoutGetMemory:
+    """Engines 0.12.1-0.13.4 are admitted but have no `get_memory` method.
+
+    Both rid tools need it (`correct` reads the record first to check its
+    namespace). On those engines the missing method must be a client error that
+    names the version needed, not a server error: server errors count toward the
+    circuit breaker, and five calls would pause all memory for two minutes.
+    Verified on LXC 120 against engines 0.12.1 and 0.13.4 before this fix.
+    """
+
+    class _OldDB:
+        """The surface of a 0.13.x engine for these two tools: correct, no get_memory."""
+
+        def __init__(self):
+            self.correct_calls = 0
+
+        def correct(self, *args, **kwargs):
+            self.correct_calls += 1
+            return {"corrected_rid": args[0], "revision_num": 1}
+
+    class _BrokenDB:
+        """A get_memory that exists but raises AttributeError while it runs."""
+
+        def get_memory(self, rid):
+            raise AttributeError("'NoneType' object has no attribute 'text'")
+
+    def _client(self, provider_module, db):
+        import importlib
+
+        emb = importlib.import_module(provider_module.__name__ + ".embedded")
+        client = emb.EmbeddedYantrikDBClient(
+            emb.YantrikDBConfig(mode="embedded", namespace="ns-b")
+        )
+        client._db = db
+        return client
+
+    def test_get_memory_names_the_engine_it_needs(self, provider_module):
+        client = self._client(provider_module, self._OldDB())
+        with pytest.raises(provider_module.YantrikDBClientError) as exc:
+            client.get_memory("r-1")
+        assert "yantrikdb>=0.14.0" in str(exc.value)
+
+    def test_correct_is_refused_before_the_engine_is_touched(self, provider_module):
+        db = self._OldDB()
+        client = self._client(provider_module, db)
+        with pytest.raises(provider_module.YantrikDBClientError) as exc:
+            client.correct("r-1", "fix it", new_text="fixed")
+        assert "yantrikdb>=0.14.0" in str(exc.value)
+        assert db.correct_calls == 0, (
+            "without the namespace read, the correction must not reach the engine"
+        )
+
+    def test_an_attribute_error_inside_the_engine_is_not_a_missing_capability(
+        self, provider_module
+    ):
+        client = self._client(provider_module, self._BrokenDB())
+        with pytest.raises(provider_module.YantrikDBError) as exc:
+            client.get_memory("r-1")
+        assert not isinstance(exc.value, provider_module.YantrikDBClientError), (
+            "only a missing method is a capability gap; a failure inside the "
+            "engine keeps the ordinary mapping"
+        )
+
+    def test_an_attribute_error_inside_the_engine_during_correct_is_not_a_missing_capability(
+        self, provider_module
+    ):
+        client = self._client(provider_module, self._BrokenDB())
+        with pytest.raises(provider_module.YantrikDBError) as exc:
+            client.correct("r-1", "fix it", new_text="fixed")
+        assert not isinstance(exc.value, provider_module.YantrikDBClientError)
+
+    def test_the_default_store_path_is_never_the_home_directory(self, provider_module):
+        import importlib
+        from pathlib import Path
+
+        emb = importlib.import_module(provider_module.__name__ + ".embedded")
+        assert Path(emb._default_db_path()).parent != Path.home(), (
+            "conftest must keep tests out of ~/.yantrikdb-hermes-memory.db"
+        )
+
+    def test_repeated_calls_do_not_trip_the_breaker(
+        self, provider_module, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("YANTRIKDB_MODE", "embedded")
+        monkeypatch.setenv("YANTRIKDB_DB_PATH", str(tmp_path / "store.db"))
+        monkeypatch.setenv("YANTRIKDB_NAMESPACE", "hermes")
+        p = provider_module.YantrikDBMemoryProvider()
+        p.initialize("old-engine", platform="cli", hermes_home=tmp_path)
+        assert getattr(p, "_init_error", None) is None
+        p._client._db = self._OldDB()
+        for _ in range(6):
+            got = json.loads(p.handle_tool_call("yantrikdb_get_memory", {"rid": "r-1"}))
+            assert got["ok"] is False and "0.14.0" in got["error"], got
+            fixed = json.loads(p.handle_tool_call(
+                "yantrikdb_correct",
+                {"rid": "r-1", "reason": "fix", "new_text": "fixed"},
+            ))
+            assert fixed["ok"] is False and "0.14.0" in fixed["error"], fixed
+        assert p._failure_count == 0
+        assert not p._breaker_open()
+        p.shutdown()

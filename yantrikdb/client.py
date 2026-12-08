@@ -854,6 +854,30 @@ def _resolve_config_path(hermes_home: Path | None) -> Path | None:
 
 
 # ---------------------------------------------------------------------------
+# Rid point-reads
+# ---------------------------------------------------------------------------
+
+# The consolidation statuses whose content `yantrikdb_get_memory` returns.
+# An allow-list, so a status this plugin has never seen fails closed. The engine
+# writes `active`, `consolidated` and `tombstoned`; a tombstoned record was
+# forgotten (by the user, or as the losing side of a resolved conflict), and
+# its text must not come back through a rid the transcript still holds.
+READABLE_STATUSES = frozenset({"active", "consolidated"})
+
+
+def unreadable_record(record: dict[str, Any], rid: str) -> dict[str, Any] | None:
+    """The content-free stand-in for a record whose status is not readable.
+
+    Returns None when the record is readable. Otherwise only the rid and the
+    status survive: no text, no metadata, nothing that was forgotten.
+    """
+    status = record.get("consolidation_status")
+    if status in READABLE_STATUSES:
+        return None
+    return {"rid": record.get("rid") or rid, "consolidation_status": status or "unknown"}
+
+
+# ---------------------------------------------------------------------------
 # Text hygiene
 # ---------------------------------------------------------------------------
 
@@ -1582,6 +1606,7 @@ __all__ = [
     "DEFAULT_RETRY_TOTAL",
     "DEFAULT_TOP_K",
     "DEFAULT_URL",
+    "READABLE_STATUSES",
     "RESOLVE_STRATEGIES",
     "YantrikDBAuthError",
     "YantrikDBClient",
@@ -1592,4 +1617,5 @@ __all__ = [
     "YantrikDBTransientError",
     "check_resolve_strategy",
     "truncate_text",
+    "unreadable_record",
 ]
