@@ -88,6 +88,7 @@ from .client import (
     YantrikDBTransientError,
     check_resolve_strategy,
     truncate_text,
+    unreadable_record,
 )
 from .embedded import make_backend
 
@@ -409,11 +410,14 @@ FORGET_SCHEMA = {
 GET_MEMORY_SCHEMA = {
     "name": "yantrikdb_get_memory",
     "description": (
-        "Fetch one memory by its rid — the record itself, whatever its "
-        "consolidation status. Use this when you already hold a rid (from "
+        "Fetch one memory by its rid. Returns active and consolidated "
+        "records. Use this when you already hold a rid (from "
         "yantrikdb_conflicts, yantrikdb_links, a trigger or a task) and need "
         "its text; recall is semantic and paging a namespace is the wrong "
-        "tool for that. Returns found=false for an unknown rid, and for a rid that belongs to another namespace. [Embedded engine only: with YANTRIKDB_MODE=http this call returns a tool error.]"
+        "tool for that. Returns found=false for an unknown rid, and for a rid that belongs to another namespace. "
+        "A forgotten record returns found=false with "
+        "consolidation_status='tombstoned' and no content; this includes the "
+        "losing side of a resolved conflict. [Embedded engine only: with YANTRIKDB_MODE=http this call returns a tool error.]"
     ),
     "parameters": {
         "type": "object",
@@ -3255,6 +3259,15 @@ class YantrikDBMemoryProvider(MemoryProvider):
             # An unknown rid is an answer, not an error: the caller asked
             # "what is this record", and the record does not exist.
             return json.dumps({"rid": rid, "found": False})
+        # Gated here as well as in the embedded backend: whatever a backend
+        # returns, a forgotten record's text never reaches the agent. The
+        # status says why it was not found; nothing else of the record does.
+        hidden = unreadable_record(resp, rid)
+        if hidden is not None:
+            return json.dumps({
+                "rid": rid, "found": False,
+                "consolidation_status": hidden["consolidation_status"],
+            })
         return json.dumps(
             {"rid": rid, "found": True, "memory": resp}, ensure_ascii=False,
         )

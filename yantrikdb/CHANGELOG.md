@@ -3,6 +3,26 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [Unreleased] — rid reads: forgotten records and older engines
+
+### Fixed
+
+- **A forgotten memory's text no longer comes back through
+  `yantrikdb_get_memory`.** `yantrikdb_forget` echoes the rid, and the tool
+  returned the tombstoned record in full, so one call after a forget read the
+  text back. A tombstoned record now answers `found: false` with
+  `consolidation_status: "tombstoned"`, and no text or metadata. Only `active`
+  and `consolidated` records are returned; any other status, or none, is
+  treated the same way. This includes the losing side of a resolved conflict,
+  which the engine tombstones too. Forget still only changes the status: the
+  text stays in the store.
+- **On engines 0.12.1 to 0.13.4, `yantrikdb_get_memory` and
+  `yantrikdb_correct` are a tool error that names the engine they need.** Those
+  engines have no `get_memory` method; the missing method used to count as a
+  server error, so five calls opened the circuit breaker and paused all memory
+  for two minutes. It is now a client error (`needs yantrikdb>=0.14.0`), which
+  the breaker ignores.
+
 ## [Unreleased] — conflict resolution strategies
 
 ### Fixed — #131
@@ -26,10 +46,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 
 ### Added — #113
 
-- **`yantrikdb_get_memory`** returns one memory by its rid, whatever its
-  consolidation status, for a rid an agent already holds from
-  `yantrikdb_conflicts`, `yantrikdb_links`, a trigger or a task. An unknown rid
-  answers `found: false` rather than an error.
+- **`yantrikdb_get_memory`** returns one active or consolidated memory by its
+  rid, for a rid an agent already holds from `yantrikdb_conflicts`,
+  `yantrikdb_links`, a trigger or a task. An unknown rid answers
+  `found: false` rather than an error.
 - **`yantrikdb_correct`** corrects a memory in place: new text, merged
   metadata, or a new importance or valence, with a required reason. The rid
   and creation time are kept and a revision row records the prior state, so
