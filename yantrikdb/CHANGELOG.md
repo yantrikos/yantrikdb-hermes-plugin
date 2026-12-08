@@ -3,9 +3,14 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
-## [Unreleased] — rid reads: forgotten records and older engines
+## [0.32.0] — 2026-12-08 — rid tools, conflict strategies, recall fixes, maintenance fixes
 
-### Fixed
+Engine range unchanged: `>=0.12.1,!=0.15.0,!=0.15.1,!=0.15.2,<0.27.0`.
+Gated on LXC 120 (hermes-lab) against engine 0.26.0; see the release PR.
+
+### Rid reads: forgotten records and older engines
+
+#### Fixed — #142
 
 - **A forgotten memory's text no longer comes back through
   `yantrikdb_get_memory`.** `yantrikdb_forget` echoes the rid, and the tool
@@ -23,9 +28,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   for two minutes. It is now a client error (`needs yantrikdb>=0.14.0`), which
   the breaker ignores.
 
-## [Unreleased] — conflict resolution strategies
+### Conflict resolution strategies
 
-### Fixed — #131
+#### Fixed — #131
 
 - **`yantrikdb_resolve_conflict` accepts every strategy it advertises.** It
   passed the name to the engine untouched, and the engine knows only
@@ -42,9 +47,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 - Over `YANTRIKDB_MODE=http`, `keep_winner` and `dismiss` still fail: the
   server passes the name to the engine as it is.
 
-## [Unreleased] — inspect and correct a memory by rid
+### Inspect and correct a memory by rid
 
-### Added — #113
+#### Added — #113
 
 - **`yantrikdb_get_memory`** returns one active or consolidated memory by its
   rid, for a rid an agent already holds from `yantrikdb_conflicts`,
@@ -61,9 +66,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 - Both are embedded-only. With `YANTRIKDB_MODE=http` they return a tool error
   that does not count toward the circuit breaker.
 
-## [Unreleased] — recall scope fields
+### Recall scope fields
 
-### Added — #110
+#### Added — #110
 
 - **Each `yantrikdb_recall` hit carries `namespace`, `current_status` and
   `superseded_by`.** Two hits from different memory areas were
@@ -73,9 +78,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   `YANTRIKDB_MODE=http` the server's `/v1/recall` sends `namespace` but not
   the other two, so those stay `null` there.
 
-## [Unreleased] — write outcomes
+### Write outcomes
 
-### Added — #127
+#### Added — #127
 
 - **Five write-outcome counters per path, readable from `yantrikdb_stats`.**
   Each path that writes (`turn`, `user-memory`, `delegation`, …) records one
@@ -91,7 +96,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   each message's `message_uid` with the memory it belongs to. The uid of the
   current event is used, never an older message's.
 
-### Changed — #127
+#### Changed — #127
 
 - **`yantrikdb_stats` now carries `engine`**: `ok`, or
   `unavailable:<ExceptionType>` when the engine could not be read.
@@ -100,9 +105,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   decisions. `write_outcomes` and `write_inflight` are omitted while empty
   instead of appearing as `{}`.
 
-## [Unreleased] — write-path liveness
+### Write-path liveness
 
-### Fixed — #126
+#### Fixed — #126
 
 - **A 5xx or transient `record_turn` failure no longer disables the
   conversation buffer for the rest of the process.** One bad minute used to
@@ -113,6 +118,50 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   only for a non-standard backend.
 - An `AttributeError` raised inside `record_turn` is mapped like any other
   engine failure instead of being read as a missing capability.
+
+### Automatic recall and the time window (#123)
+
+- **Automatic recall follows the recall tool's candidate rule.** The
+  per-turn prefetch now hides unconfirmed extracted candidates
+  (`metadata.source == "extracted"`) unless `include_candidates` is on, as
+  the tool already did. To keep the block full, it asks the engine for 10
+  rows when candidates are hidden and still renders at most 5.
+  - This changes what is injected. On the plugin's 4,353-record gate store
+    (engine 0.26.0, 300 queries), the injected block differed from v0.31.0's
+    on 280 queries; the query's target fact was in the block for 198 queries
+    instead of 181 (26 gained, 9 lost, sign test p = 0.006).
+- **`as_of` and `include_superseded` reach every namespace recall reads.**
+  They were passed to the agent's own namespace only; base, shared-owner,
+  pack and cross-agent namespaces answered with current records, so a
+  historical recall mixed two points in time.
+
+### Recall-feedback sidecar (#124)
+
+- **The sidecar (`yantrikdb-recall-feedback.json`) is written atomically
+  and under a file lock.** It is written to a temporary file and moved into
+  place, and the read-modify-write holds a kernel lock (`fcntl.flock`, or
+  `msvcrt.locking` on Windows). Two provider instances or two processes on
+  one home no longer lose each other's counts, and a reader never sees a
+  half-written file. These counts drive the recall boost, so lost counts
+  changed rankings.
+
+### Periodic maintenance (#134, #135, #136)
+
+- **Maintenance runs again in a later session of the same process (#134).**
+  The cadence marker was process-wide while the turn counter restarts each
+  session, so after one long session periodic maintenance never ran again
+  until a restart. `initialize()` now resets the marker.
+- **The first pass is not skipped on a freshly booted host (#136).** "No
+  pass yet" was stored as monotonic time 0.0, which reads as "a pass just
+  ran" when the host's uptime is shorter than the minimum interval.
+- **A skipped or failed pass says why (#135).** Each early return names its
+  reason (once per session), and a pass reports whether it completed,
+  aborted or failed.
+
+### Windows (#133)
+
+- The "embedder file not found" error names the path as set, without
+  doubled backslashes.
 
 ## [0.31.0] — 2026-12-02 — engine 0.26.x
 
