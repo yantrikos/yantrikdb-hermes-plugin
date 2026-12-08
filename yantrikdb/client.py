@@ -1606,6 +1606,7 @@ __all__ = [
     "DEFAULT_RETRY_TOTAL",
     "DEFAULT_TOP_K",
     "DEFAULT_URL",
+    "READABLE_STATUSES",
     "RESOLVE_STRATEGIES",
     "YantrikDBAuthError",
     "YantrikDBClient",
@@ -1616,4 +1617,5 @@ __all__ = [
     "YantrikDBTransientError",
     "check_resolve_strategy",
     "truncate_text",
+    "unreadable_record",
 ]

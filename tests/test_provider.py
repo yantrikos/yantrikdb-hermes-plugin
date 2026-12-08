@@ -3085,6 +3085,10 @@ class TestDerivedNamespaceOwnership:
         rid = json.loads(p.handle_tool_call(
             "yantrikdb_remember", {"text": "My bank PIN hint is the cat's birthday."},
         ))["rid"]
+        # Positive control: both canaries are readable before the forget, so
+        # their absence afterwards is the gate working, not a missing field.
+        before = p.handle_tool_call("yantrikdb_get_memory", {"rid": rid})
+        assert "PIN hint" in before and "session-canary-4417" in before, before
         assert json.loads(p.handle_tool_call("yantrikdb_forget", {"rid": rid}))["ok"]
         raw = p.handle_tool_call("yantrikdb_get_memory", {"rid": rid})
         got = json.loads(raw)
@@ -3259,6 +3263,23 @@ class TestEngineWithoutGetMemory:
         assert not isinstance(exc.value, provider_module.YantrikDBClientError), (
             "only a missing method is a capability gap; a failure inside the "
             "engine keeps the ordinary mapping"
+        )
+
+    def test_an_attribute_error_inside_the_engine_during_correct_is_not_a_missing_capability(
+        self, provider_module
+    ):
+        client = self._client(provider_module, self._BrokenDB())
+        with pytest.raises(provider_module.YantrikDBError) as exc:
+            client.correct("r-1", "fix it", new_text="fixed")
+        assert not isinstance(exc.value, provider_module.YantrikDBClientError)
+
+    def test_the_default_store_path_is_never_the_home_directory(self, provider_module):
+        import importlib
+        from pathlib import Path
+
+        emb = importlib.import_module(provider_module.__name__ + ".embedded")
+        assert Path(emb._default_db_path()).parent != Path.home(), (
+            "conftest must keep tests out of ~/.yantrikdb-hermes-memory.db"
         )
 
     def test_repeated_calls_do_not_trip_the_breaker(

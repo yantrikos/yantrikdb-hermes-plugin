@@ -226,3 +226,22 @@ def _clean_yantrikdb_env(monkeypatch):
     ):
         monkeypatch.delenv(var, raising=False)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_store_outside_tmp(plugin, tmp_path, monkeypatch):
+    """No test may open a store in the user's home directory.
+
+    A client built without `db_path` resolves `_default_db_path()`, which is
+    `$HERMES_HOME/yantrikdb-memory.db` when Hermes is importable and
+    `~/.yantrikdb-hermes-memory.db` otherwise. Several tests build an embedded
+    client that way and swap `_db` afterwards, so the real engine opened (and
+    could migrate) that file on every local run. Point the default at this
+    test's temporary directory instead.
+    """
+    embedded = sys.modules.get(f"{plugin[0].__name__}.embedded")
+    if embedded is not None:
+        monkeypatch.setattr(
+            embedded, "_default_db_path", lambda: str(tmp_path / "default-store.db"),
+        )
+    yield
