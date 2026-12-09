@@ -162,26 +162,32 @@ class TestThinkConfigKeys:
 # Layer 2 — ground truth, needs the engine
 # ---------------------------------------------------------------------------
 
+@pytest.fixture
+def real_client(plugin, client_module, tmp_path, monkeypatch):
+    """A plugin client on a real store, or skip when no engine is importable.
+
+    Module-wide so every class that needs the real engine shares one definition;
+    a second copy is a second thing that can drift.
+    """
+    embedded = sys.modules[plugin[0].__name__ + ".embedded"]
+    _require_real_engine(embedded)
+    # Undo any module stub an earlier test installed, so the loader below
+    # reaches the real engine rather than a leftover MagicMock.
+    for name in ("yantrikdb", "yantrikdb._yantrikdb_rust"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    config = client_module.YantrikDBConfig(
+        mode="embedded",
+        db_path=str(tmp_path / "contract.db"),
+        namespace="hermes:workspace:coder",
+    )
+    return embedded.EmbeddedYantrikDBClient(config)
+
+
 class TestAgainstRealEngine:
     """Drive the plugin's embedded client against a real store.
 
     Reverting the #87 fix makes these fail; mocks cannot.
     """
-
-    @pytest.fixture
-    def real_client(self, plugin, client_module, tmp_path, monkeypatch):
-        embedded = sys.modules[plugin[0].__name__ + ".embedded"]
-        _require_real_engine(embedded)
-        # Undo any module stub an earlier test installed, so the loader below
-        # reaches the real engine rather than a leftover MagicMock.
-        for name in ("yantrikdb", "yantrikdb._yantrikdb_rust"):
-            monkeypatch.delitem(sys.modules, name, raising=False)
-        config = client_module.YantrikDBConfig(
-            mode="embedded",
-            db_path=str(tmp_path / "contract.db"),
-            namespace="hermes:workspace:coder",
-        )
-        return embedded.EmbeddedYantrikDBClient(config)
 
     def test_think_succeeds(self, real_client):
         out = real_client.think(run_pattern_mining=False, run_personality=False)
@@ -250,3 +256,63 @@ class TestMaintenanceFailureIsAudible:
         assert len(warnings) == 1, (
             f"expected exactly one warning across repeated failures, got {len(warnings)}"
         )
+
+
+class TestListRecordsContract:
+    """The outcome enumeration against the real engine's `list_records`.
+
+    The mock tests in ``test_skill_namespace_and_outcomes.py`` assert what the
+    plugin *does with* a page. They cannot say whether `since_rid` is
+    inclusive, whether paging covers every record, or whether the cap is
+    observable — a mock accepts whatever cursor semantics the test assumes.
+    This layer is the ground truth; it skips without an engine and the CI
+    ``engine-contract`` job is where it runs.
+    """
+
+    def _seed(self, real_client, n: int = 9) -> None:
+        for i in range(n):
+            real_client.skill_outcome(
+                "contract.a" if i % 2 else "contract.b", True, note=f"event {i}",
+            )
+
+    def test_enumeration_is_complete_and_duplicate_free(self, real_client):
+        self._seed(real_client, 9)
+
+        records, scan = real_client._outcome_records()
+
+        assert scan["mode"] == "structural"
+        assert scan["complete"] is True
+        assert scan["capped"] is False
+        assert len(records) == 9
+        assert len({r["rid"] for r in records}) == 9
+        assert {r["metadata"]["skill_id"] for r in records} == {"contract.a", "contract.b"}
+
+    def test_the_cursor_is_exclusive_and_order_is_honoured(self, real_client):
+        self._seed(real_client, 9)
+        db = real_client._db
+        common = dict(namespace="outcome_substrate", domain="skill_outcome", limit=3)
+
+        first = db.list_records(order="desc", **common)
+        second = db.list_records(order="desc", since_rid=first["next_cursor"], **common)
+        first_ids = [r["rid"] for r in first["records"]]
+        second_ids = [r["rid"] for r in second["records"]]
+
+        assert len(first_ids) == 3 and len(second_ids) == 3
+        assert not set(first_ids) & set(second_ids), "since_rid must not repeat the cursor row"
+
+        asc = db.list_records(order="asc", **common)
+        assert [r["rid"] for r in asc["records"]] != first_ids
+
+    def test_the_page_cap_is_observable_against_the_engine(self, real_client, monkeypatch):
+        """9 records, 2 per page, 2 pages: the read is short and says so."""
+        embedded = sys.modules[type(real_client).__module__]
+        monkeypatch.setattr(embedded, "_OUTCOME_SCAN_PAGE", 2)
+        monkeypatch.setattr(embedded, "_OUTCOME_SCAN_MAX_PAGES", 2)
+        self._seed(real_client, 9)
+
+        records, scan = real_client._outcome_records()
+
+        assert len(records) == 4
+        assert scan["capped"] is True
+        assert scan["complete"] is False
+        assert scan["scanned"] == 4

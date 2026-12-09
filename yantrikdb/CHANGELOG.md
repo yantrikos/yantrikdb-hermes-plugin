@@ -3,6 +3,122 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [Unreleased] — skill namespace and outcomes
+
+### Skill order now reflects recorded outcomes (#115) — **on by default**
+
+- `skill_search` folds the outcome history of each returned skill into its
+  order with `skill_outcome_weight` (default **0.15**). This changes the order
+  every existing caller sees once outcomes have been recorded — a skill that
+  failed every time it was applied no longer ranks like one that worked.
+- **To turn it off**, set `YANTRIKDB_SKILL_OUTCOME_WEIGHT=0.0` (env) or
+  `"skill_outcome_weight": 0.0` in `yantrikdb.json`. `skill_search` then
+  returns pure relevance order exactly as before.
+- The change is bounded: the boost is `weight * (rate - 0.5) * 2 * confidence`
+  with `confidence = min(n/3, 1)`, so the maximum swing is ±0.15. A 0.33
+  relevance gap is not overturned; a near-tie is decided by history.
+- Phases are not additive. `execution`, `outcome` and `later_confirmation`
+  would count one success up to three times, so the strongest phase present
+  decides the rate and every phase stays visible in `by_phase`.
+
+### Both settings are embedded-mode only
+
+- `skill_namespace` and `skill_outcome_weight` are read by
+  `EmbeddedYantrikDBClient`. The HTTP client (`YantrikDBClient`) sends no skill
+  namespace and does not re-rank, so over `YANTRIKDB_MODE=http` both are inert:
+  skills go to the server's default namespace and the order is plain relevance.
+  A server-side equivalent is a separate change.
+
+### Skill records can live in a namespace the host reads (#115)
+
+- `skill_define`/`skill_search` wrote to and read from the shared
+  `skill_substrate`, which a recall chain scoped to the host's own namespace
+  never queries — a skill written today was not a candidate tomorrow.
+- New `skill_namespace` setting (`YANTRIKDB_SKILL_NAMESPACE`, or
+  `"skill_namespace"` in `yantrikdb.json`). Unset keeps the old behaviour.
+  Setting it changes only where *this* client writes and which single
+  namespace its skill tools query; it widens no read scope.
+- A value containing whitespace is rejected with a warning rather than
+  becoming a namespace no reader queries.
+
+### Outcome aggregation is exact, not sampled
+
+- `_skill_outcome_stats` enumerated outcomes with one similarity `recall` per
+  returned skill (`top_k=25`, ranked by similarity) — N+1 queries whose
+  sample was the 25 *most similar* events, not the history.
+- It now uses the engine's structural query (`list_records`, schema v32) with
+  `domain="skill_outcome"`: keyset-paginated, 200 rows per page.
+- **The 10-page cap (2,000 records) is a real limit, not a safeguard.** The
+  engine has no `skill_id` filter, so a high-volume skill can fill the window
+  and push an older skill's history out. Measured on engine 0.26.0: 1,900 newer
+  records for one skill and 150 older ones for another, `order="desc"` — the
+  capped read saw 100 of the 150. See `docs/skill-outcome-enumeration.md` for
+  the measurement and the options for an exact per-skill read (none of them
+  shipped here; they need a write-format change or an upstream decision).
+- **The partial read is now reported.** `skill_search` returns `outcome_scan`
+  with `mode` (`structural` | `per_skill_recall` | `unavailable`), `complete`,
+  `scanned`, `capped` and `error`; every skill's `outcomes` carries `complete`.
+  A capped read is a degraded order and the caller can see it instead of
+  inferring it from a skill that looks like it has no history.
+- **The sampled per-skill recall fallback is gone.** `list_records` exists with
+  the same signature in every admitted engine (introduced in engine v0.7.24;
+  the floor in `pyproject.toml` is v0.12.1), so the fallback could never run on
+  a supported version — it only made a missing method look survivable. A
+  backend that genuinely lacks it now reports `mode="unavailable"` with the
+  reason, and nothing is sampled in its place.
+- **Every raised read is a failure.** `AttributeError`/`TypeError` are no longer
+  read as "missing API" (a wrong kwarg in this plugin used to hide behind "old
+  engine" and serve a sampled answer); existence is decided by `getattr`. A
+  raised read returns `mode="unavailable"`, logs one WARNING and applies **no**
+  re-rank: an aggregate that could not be read is not an aggregate of zero.
+- **Exactly 2,000 is complete, not capped.** A full last page always comes back
+  with a cursor, so the cap is settled by a one-row probe rather than assumed.
+- **`skill_outcome_weight: 0.0` skips the scan entirely.** The enumeration is
+  the expensive part of a search (~121 ms on a 2,000-record domain, against
+  ~10 ms for a plain recall) and a disabled rank cannot use it; `outcome_scan`
+  reports `mode="disabled"`.
+- **A capped scan is logged once per process.** Past the cap the order silently
+  stops reflecting outcomes; a per-call warning would be noise on the prefetch
+  path, silence would be worse.
+- **A capped read does not reorder.** Visibility is not enough: with a truncated
+  window one skill's history is inside it and another's is not, so a boost
+  separates them by where their records sit, not by how they performed.
+  `outcomes` is still reported; relevance order stays.
+- **`yantrikdb.json` overrides are validated.** The overlay wrote through the
+  generic float parser, so `"skill_outcome_weight": 5.0` bypassed the ceiling
+  that `__post_init__` enforces on construction. `load()` now normalises once
+  more after the last write, and a regression test pins it.
+
+### Outcomes are now scoped by skill namespace
+
+- `skill_outcome()` records `skill_namespace` in the outcome metadata, and the
+  aggregate matches on it. Two hosts on different skill namespaces with a
+  same-named skill no longer share a history — previously one host's three
+  failures penalised the other's ranking by −0.15.
+- Records written before the field existed carry none. They stay attributable
+  **only** on the shared default namespace (`skill_substrate`); a host on a
+  configured namespace ignores them, because they cannot be proven to be its
+  own. Nothing is rewritten.
+- `TestOutcomeIdentity` is a regular regression test now, not an `xfail`, and
+  `TestOutcomeWriteCarriesTheNamespace` pins the round trip (a peer on the same
+  namespace sees the outcome, a host on another does not).
+
+
+
+### Tests
+
+- `tests/test_skill_namespace_and_outcomes.py` (36 cases, 1 strict xfail): namespace default
+  and override, cross-namespace invisibility on a shared store, phase
+  precedence, weight 0.0, near-tie vs. 0.33 gap, the confidence ceiling, query
+  cost, cursor pagination, the page cap, the fallback path, and both
+  environment variables including their validation, direct construction,
+  the capped-read reproducer, `outcome_scan` visibility and the
+  runtime-failure vs. missing-API split, a JSON override that must not
+  bypass the bound, a capped read that must not reorder, a counted
+  fallback failure, and the strict-xfail isolation reproducer.
+- `tests/test_engine_contract.py`: three cases against the **real**
+  engine — complete enumeration, exclusive `since_rid`, and an
+  observable page cap (page size reduced to 2, cap to 2 pages).
 ## [0.33.0] — 2026-12-08 — engine 0.27.x
 
 ### Engine 0.27.x admitted
