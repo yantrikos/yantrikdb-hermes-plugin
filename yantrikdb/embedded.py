@@ -39,7 +39,9 @@ from .client import (
     YantrikDBError,
     YantrikDBServerError,
     YantrikDBTransientError,
+    check_resolve_strategy,
     truncate_text,
+    unreadable_record,
 )
 
 logger = logging.getLogger(__name__)
@@ -849,6 +851,115 @@ class EmbeddedYantrikDBClient:
             raise YantrikDBClientError(f"forget failed: {e}") from e
         return {"rid": rid, "found": found}
 
+    def _same_namespace(
+        self, record: dict[str, Any] | None, allowed: set[str] | None = None
+    ) -> bool:
+        """Does this record belong to the namespace this client is bound to?
+
+        `config.namespace` is the provider's existing boundary: every read
+        path passes it to the engine (`recall`, `list_memories`, `conflicts`,
+        ...). The two rid-addressed calls cannot — the engine API takes a rid
+        and nothing else — so the same rule is applied here rather than
+        trusted to the caller's rid. A record without a namespace field is
+        treated as foreign: refusing an unknown is cheaper than leaking one.
+        """
+        if record is None:
+            return False
+        scope = allowed if allowed else {self.config.namespace}
+        return record.get("namespace") in scope
+
+    def _get_memory_method(self, operation: str) -> Any:
+        """The engine's rid point-read, or a client error naming the version it needs.
+
+        The Python binding gained ``get_memory`` in 0.14.0, and the plugin still
+        admits 0.12.1. Without this check the missing method surfaces as an
+        AttributeError, which maps to a server error and counts toward the
+        circuit breaker: five calls would pause all memory for two minutes over
+        a tool the installed engine cannot serve. Only the missing METHOD is a
+        capability gap; an AttributeError raised while the method runs is mapped
+        like any other engine failure.
+        """
+        read = getattr(self._db, "get_memory", None)
+        if read is None:
+            raise YantrikDBClientError(
+                f"{operation} needs yantrikdb>=0.14.0 (embedded); the installed "
+                "engine has no get_memory. Upgrade with: "
+                "pip install --upgrade 'yantrikdb>=0.14.0'"
+            )
+        return read
+
+    def get_memory(
+        self, rid: str, *, allowed: set[str] | None = None
+    ) -> dict[str, Any] | None:
+        """Fetch one memory by rid, or None.
+
+        An active or consolidated record comes back whole. A record with any
+        other status (``tombstoned``: forgotten, or the losing side of a
+        resolved conflict) comes back as ``{"rid", "consolidation_status"}``
+        only, so forgotten text never leaves the backend. The provider turns
+        both None and that stand-in into ``found=false``, because "no such
+        record" is an answer, not an error.
+        """
+        read = self._get_memory_method("get_memory")
+        try:
+            memory = read(rid)
+        except Exception as e:
+            raise _map_engine_error("get_memory", e) from e
+        if memory is None:
+            return None
+        record = dict(memory)
+        # A foreign record is reported exactly like a missing one: the caller
+        # learns nothing about another namespace's contents or existence.
+        if not self._same_namespace(record, allowed):
+            return None
+        # Within its own namespace the caller may learn that a record was
+        # forgotten (correct() says so too), but not what it said.
+        return unreadable_record(record, rid) or record
+
+    def correct(
+        self,
+        rid: str,
+        reason: str,
+        *,
+        allowed: set[str] | None = None,
+        new_text: str | None = None,
+        metadata_merge: dict[str, Any] | None = None,
+        new_importance: float | None = None,
+        new_valence: float | None = None,
+    ) -> dict[str, Any]:
+        """Correct a record in place; the rid survives, history records the prior state.
+
+        A text-changing correction re-embeds, so it needs an embedder; the
+        engine's NoEmbedder surfaces here as a client error rather than a
+        silent half-write.
+        """
+        # Checked BEFORE the write: an unauthorised correction must leave the
+        # row untouched and write no revision row. A missing rid and a foreign
+        # one take the same path, so the refusal is not an existence oracle.
+        read = self._get_memory_method("correct")
+        try:
+            existing = read(rid)
+        except Exception as e:
+            raise _map_engine_error("correct", e) from e
+        if not self._same_namespace(
+            dict(existing) if existing is not None else None, allowed
+        ):
+            raise YantrikDBClientError(
+                "correct: no record with that rid in this namespace"
+            )
+        try:
+            result = self._db.correct(
+                rid,
+                reason,
+                new_text=new_text,
+                metadata_merge=metadata_merge,
+                new_importance=new_importance,
+                new_valence=new_valence,
+            )
+        except Exception as e:
+            raise _map_engine_error("correct", e) from e
+        return dict(result)
+
     def linked_records(self, rid: str, *, link_type: str | None = None,
                        direction: str = "both") -> dict[str, Any]:
         try:
@@ -968,9 +1079,33 @@ class EmbeddedYantrikDBClient:
         new_text: str | None = None,
         resolution_note: str | None = None,
     ) -> dict[str, Any]:
+        # #131: the tool's vocabulary is not the engine's. Refuse an unknown
+        # name here, and translate the two the engine does not know.
+        check_resolve_strategy(strategy)
+        engine_strategy = strategy
+        if strategy in ("keep_winner", "dismiss"):
+            try:
+                conflict = self._db.get_conflict(conflict_id)
+            except Exception as e:
+                raise _map_engine_error("resolve_conflict", e) from e
+            if not conflict:
+                raise YantrikDBClientError(
+                    f"resolve_conflict failed: conflict not found: {conflict_id}"
+                )
+            if strategy == "dismiss":
+                return self._dismiss_conflict(conflict_id, conflict, resolution_note)
+            # keep_winner -> keep_a / keep_b by the side winner_rid is on. Left
+            # to the engine, any other rid "wins" and memory_a is tombstoned.
+            sides = {conflict.get("memory_a"): "keep_a", conflict.get("memory_b"): "keep_b"}
+            if not winner_rid or winner_rid not in sides:
+                raise YantrikDBClientError(
+                    f"resolve_conflict failed: winner_rid {winner_rid!r} is not one "
+                    f"of conflict {conflict_id}'s memories: {[*sides]}"
+                )
+            engine_strategy = sides[winner_rid]
         kwargs: dict[str, Any] = {
             "conflict_id": conflict_id,
-            "strategy": strategy,
+            "strategy": engine_strategy,
         }
         if winner_rid:
             kwargs["winner_rid"] = winner_rid
@@ -983,8 +1118,25 @@ class EmbeddedYantrikDBClient:
         except Exception as e:
             raise _map_engine_error("resolve_conflict", e) from e
         if isinstance(out, dict):
-            return out
+            return {**out, "strategy": strategy}
         return {"conflict_id": conflict_id, "strategy": strategy}
+
+    def _dismiss_conflict(
+        self, conflict_id: str, conflict: dict[str, Any], note: str | None,
+    ) -> dict[str, Any]:
+        """Close a false positive; both memories stay. The engine's
+        ``dismiss_conflict`` is silent on a conflict that is no longer open,
+        so that is refused here instead of reported as a dismissal."""
+        status = conflict.get("status") or "open"
+        if status != "open":
+            raise YantrikDBClientError(
+                f"resolve_conflict failed: conflict {conflict_id} is already {status}"
+            )
+        try:
+            self._db.dismiss_conflict(conflict_id, note=note or None)
+        except Exception as e:
+            raise _map_engine_error("resolve_conflict", e) from e
+        return {"conflict_id": conflict_id, "strategy": "dismiss"}
 
     # -- Graph --------------------------------------------------------
 

@@ -119,10 +119,99 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 - `tests/test_engine_contract.py`: three cases against the **real**
   engine — complete enumeration, exclusive `since_rid`, and an
   observable page cap (page size reduced to 2, cap to 2 pages).
+## [0.33.0] — 2026-12-08 — engine 0.27.x
 
-## [Unreleased] — write outcomes
+### Engine 0.27.x admitted
 
-### Added — #127
+- The engine range is now `>=0.12.1,!=0.15.0,!=0.15.1,!=0.15.2,<0.28.0`
+  (`pyproject.toml`, both `plugin.yaml` manifests, CI). Engine 0.27.0 keeps
+  schema v55; its Python API only gains things, and its wheels bundle
+  SQLite 3.54 (RUSTSEC-2026-0459). See the engine's 0.27.0 release notes.
+- Gated on LXC 120 (hermes-lab): this plugin's 0.32.0 release commit
+  `ab75948` against the engine 0.27.0 candidate wheel, with PyPI 0.26.0 and a
+  wheel of the engine before its dependency bump as the other arms. Every
+  paired metric delta was 0 at each step, each step shared one ordering
+  signature (12/12), and the plugin's tests passed on 0.27.0 (689 passed).
+- No plugin code changes.
+
+## [0.32.0] — 2026-12-08 — rid tools, conflict strategies, recall fixes, maintenance fixes
+
+Engine range unchanged: `>=0.12.1,!=0.15.0,!=0.15.1,!=0.15.2,<0.27.0`.
+Gated on LXC 120 (hermes-lab) against engine 0.26.0; see the release PR.
+
+### Rid reads: forgotten records and older engines
+
+#### Fixed — #142
+
+- **A forgotten memory's text no longer comes back through
+  `yantrikdb_get_memory`.** `yantrikdb_forget` echoes the rid, and the tool
+  returned the tombstoned record in full, so one call after a forget read the
+  text back. A tombstoned record now answers `found: false` with
+  `consolidation_status: "tombstoned"`, and no text or metadata. Only `active`
+  and `consolidated` records are returned; any other status, or none, is
+  treated the same way. This includes the losing side of a resolved conflict,
+  which the engine tombstones too. Forget still only changes the status: the
+  text stays in the store.
+- **On engines 0.12.1 to 0.13.4, `yantrikdb_get_memory` and
+  `yantrikdb_correct` are a tool error that names the engine they need.** Those
+  engines have no `get_memory` method; the missing method used to count as a
+  server error, so five calls opened the circuit breaker and paused all memory
+  for two minutes. It is now a client error (`needs yantrikdb>=0.14.0`), which
+  the breaker ignores.
+
+### Conflict resolution strategies
+
+#### Fixed — #131
+
+- **`yantrikdb_resolve_conflict` accepts every strategy it advertises.** It
+  passed the name to the engine untouched, and the engine knows only
+  `keep_a`, `keep_b`, `keep_both` and `merge`, so `keep_winner` and `dismiss`
+  always failed and a false positive could not be closed. In embedded mode,
+  `keep_winner` is now sent as `keep_a` or `keep_b` by the side `winner_rid`
+  is on (a rid that is not part of the conflict is refused), and `dismiss`
+  calls the engine's `dismiss_conflict`, refusing a conflict that is no
+  longer open. `keep_a` and `keep_b` are now advertised too, and the schema
+  lists the six names as an `enum`.
+- **An unknown strategy is a client error.** It is refused before any
+  backend call, with a message naming the accepted values, and no longer
+  counts toward the circuit breaker.
+- Over `YANTRIKDB_MODE=http`, `keep_winner` and `dismiss` still fail: the
+  server passes the name to the engine as it is.
+
+### Inspect and correct a memory by rid
+
+#### Added — #113
+
+- **`yantrikdb_get_memory`** returns one active or consolidated memory by its
+  rid, for a rid an agent already holds from `yantrikdb_conflicts`,
+  `yantrikdb_links`, a trigger or a task. An unknown rid answers
+  `found: false` rather than an error.
+- **`yantrikdb_correct`** corrects a memory in place: new text, merged
+  metadata, or a new importance or valence, with a required reason. The rid
+  and creation time are kept and a revision row records the prior state, so
+  a fact that was wrong no longer needs forget plus remember.
+- Both are limited to the session's own namespaces: its derived namespace,
+  its base, and the fallback namespaces recall reads. A record in another
+  namespace is reported exactly like a missing one, and a refused correction
+  writes nothing.
+- Both are embedded-only. With `YANTRIKDB_MODE=http` they return a tool error
+  that does not count toward the circuit breaker.
+
+### Recall scope fields
+
+#### Added — #110
+
+- **Each `yantrikdb_recall` hit carries `namespace`, `current_status` and
+  `superseded_by`.** Two hits from different memory areas were
+  indistinguishable, and a superseded record looked like an active one. The
+  values are passed through from the engine's hit, with no lookup and no
+  default: a field the backend did not send is `null`. Over
+  `YANTRIKDB_MODE=http` the server's `/v1/recall` sends `namespace` but not
+  the other two, so those stay `null` there.
+
+### Write outcomes
+
+#### Added — #127
 
 - **Five write-outcome counters per path, readable from `yantrikdb_stats`.**
   Each path that writes (`turn`, `user-memory`, `delegation`, …) records one
@@ -138,7 +227,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   each message's `message_uid` with the memory it belongs to. The uid of the
   current event is used, never an older message's.
 
-### Changed — #127
+#### Changed — #127
 
 - **`yantrikdb_stats` now carries `engine`**: `ok`, or
   `unavailable:<ExceptionType>` when the engine could not be read.
@@ -147,9 +236,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   decisions. `write_outcomes` and `write_inflight` are omitted while empty
   instead of appearing as `{}`.
 
-## [Unreleased] — write-path liveness
+### Write-path liveness
 
-### Fixed — #126
+#### Fixed — #126
 
 - **A 5xx or transient `record_turn` failure no longer disables the
   conversation buffer for the rest of the process.** One bad minute used to
@@ -160,6 +249,50 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   only for a non-standard backend.
 - An `AttributeError` raised inside `record_turn` is mapped like any other
   engine failure instead of being read as a missing capability.
+
+### Automatic recall and the time window (#123)
+
+- **Automatic recall follows the recall tool's candidate rule.** The
+  per-turn prefetch now hides unconfirmed extracted candidates
+  (`metadata.source == "extracted"`) unless `include_candidates` is on, as
+  the tool already did. To keep the block full, it asks the engine for 10
+  rows when candidates are hidden and still renders at most 5.
+  - This changes what is injected. On the plugin's 4,353-record gate store
+    (engine 0.26.0, 300 queries), the injected block differed from v0.31.0's
+    on 280 queries; the query's target fact was in the block for 198 queries
+    instead of 181 (26 gained, 9 lost, sign test p = 0.006).
+- **`as_of` and `include_superseded` reach every namespace recall reads.**
+  They were passed to the agent's own namespace only; base, shared-owner,
+  pack and cross-agent namespaces answered with current records, so a
+  historical recall mixed two points in time.
+
+### Recall-feedback sidecar (#124)
+
+- **The sidecar (`yantrikdb-recall-feedback.json`) is written atomically
+  and under a file lock.** It is written to a temporary file and moved into
+  place, and the read-modify-write holds a kernel lock (`fcntl.flock`, or
+  `msvcrt.locking` on Windows). Two provider instances or two processes on
+  one home no longer lose each other's counts, and a reader never sees a
+  half-written file. These counts drive the recall boost, so lost counts
+  changed rankings.
+
+### Periodic maintenance (#134, #135, #136)
+
+- **Maintenance runs again in a later session of the same process (#134).**
+  The cadence marker was process-wide while the turn counter restarts each
+  session, so after one long session periodic maintenance never ran again
+  until a restart. `initialize()` now resets the marker.
+- **The first pass is not skipped on a freshly booted host (#136).** "No
+  pass yet" was stored as monotonic time 0.0, which reads as "a pass just
+  ran" when the host's uptime is shorter than the minimum interval.
+- **A skipped or failed pass says why (#135).** Each early return names its
+  reason (once per session), and a pass reports whether it completed,
+  aborted or failed.
+
+### Windows (#133)
+
+- The "embedder file not found" error names the path as set, without
+  doubled backslashes.
 
 ## [0.31.0] — 2026-12-02 — engine 0.26.x
 
