@@ -90,4 +90,5 @@ def test_the_http_backend_sets_the_same_claim(client_module):
     import inspect
     src = inspect.getsource(client_module.YantrikDBClient.remember)
     assert 'setdefault("temporal_kind", "observation")' in src
-    assert 'setdefault("confidence_basis", "asserted")' in src
+    assert 'setdefault("confidence_basis", basis)' in src
+    assert 'basis: str = "asserted"' in src

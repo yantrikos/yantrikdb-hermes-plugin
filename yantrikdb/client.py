@@ -1069,6 +1069,10 @@ class YantrikDBClient:
         metadata: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
         supersedes_rid: str | None = None,
+        source: str | None = None,
+        author: str | None = None,
+        mechanism: str | None = None,
+        basis: str = "asserted",
     ) -> dict[str, Any]:
         # Same provenance cut as the embedded backend (DD-01, 2026-11-21): the
         # field pair is what a reader needs to tell "said" from "verified", and
@@ -1076,8 +1080,12 @@ class YantrikDBClient:
         # values win; a payload that is not a dict is left alone.
         if metadata is None or isinstance(metadata, dict):
             metadata = dict(metadata or {})
+            if author is not None:
+                metadata["author"] = author
+            if mechanism is not None:
+                metadata["source"] = mechanism
             metadata.setdefault("temporal_kind", "observation")
-            metadata.setdefault("confidence_basis", "asserted")
+            metadata.setdefault("confidence_basis", basis)
         # Correction chains are an embedded-only capability: the HTTP backend
         # has no endpoint for link creation. Refuse loudly instead of letting
         # the kwarg fall into a TypeError at the first tool call.
@@ -1110,6 +1118,8 @@ class YantrikDBClient:
             body["metadata"] = metadata
         if idempotency_key:
             body["idempotency_key"] = idempotency_key
+        if source is not None:
+            body["source"] = source
         # Server returns 200 {stored:false, idempotency_conflict:true, rid} on
         # a same-key/divergent-text conflict (byte-identical to embedded), so
         # the response flows through unchanged; a same-key/same-text hit
