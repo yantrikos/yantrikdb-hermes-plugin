@@ -205,6 +205,7 @@ _PREFETCH_JOIN_SECS = 3.0
 # Namespace scope diagnostics: a three-state lifecycle instead of a one-shot bool.
 _SCOPE_TTL_SECONDS = 600.0
 _SCOPE_RETRY_BACKOFF_TURNS = 3
+_SCOPE_MIN_RECHECK_SECONDS = 30.0
 # Bounded wait for the sidecar's OS lock. A timeout skips the write; it never
 # falls back to an unprotected read-modify-write.
 _RECALL_FEEDBACK_LOCK_TIMEOUT = 5.0
@@ -2101,6 +2102,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
             # latching a state we could not establish.
             self._scope_state = "unknown"
             self._scope_retry_after_turn = self._turn_number + _SCOPE_RETRY_BACKOFF_TURNS
+            # A failed re-check must not keep showing the previous hint: it may
+            # already be false, and "unknown" means exactly that we cannot tell.
+            self._namespace_hint = None
             logger.debug("YantrikDB scope probe unavailable (%s) — will retry", e)
             return
         if not here.get("records") and there.get("records"):
@@ -2118,15 +2122,27 @@ class YantrikDBMemoryProvider(MemoryProvider):
 
     def _should_check_scope(self) -> bool:
         """Whether the scope probe is due: never checked, retry due, or TTL elapsed."""
+        now = time.monotonic()
         if self._scope_state == "unknown":
-            return self._turn_number >= self._scope_retry_after_turn
-        return (time.monotonic() - self._scope_checked_at) >= _SCOPE_TTL_SECONDS
+            if self._turn_number < self._scope_retry_after_turn:
+                return False
+            # Invalidation can happen on every write; without this floor an
+            # active session would pay two list_records probes per turn.
+            return self._scope_checked_at == 0.0 or (now - self._scope_checked_at) >= _SCOPE_MIN_RECHECK_SECONDS
+        return (now - self._scope_checked_at) >= _SCOPE_TTL_SECONDS
 
     def _invalidate_scope(self) -> None:
-        """A write into the own namespace can make the hint stale — re-check."""
+        """A write can only make an *active hint* false; clean stays clean.
+
+        Invalidating on every persisted write would defeat the TTL bound: an
+        agent that writes each turn would probe every turn. Only "hinted" can
+        become a lie, so only "hinted" is invalidated.
+        """
+        if self._scope_state != "hinted":
+            return
         self._scope_state = "unknown"
-        self._scope_checked_at = 0.0
         self._namespace_hint = None
+        self._scope_retry_after_turn = 0
 
     def _auto_mount_packs(self) -> None:
         """Mount the operator's declared packs for this session (v0.11).

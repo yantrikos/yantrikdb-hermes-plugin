@@ -14,7 +14,6 @@ import time
 from unittest.mock import MagicMock, patch
 
 
-
 def _client():
     c = MagicMock()
     c.health.return_value = {"status": "ok"}
@@ -95,16 +94,53 @@ def test_stale_hint_disappears_after_own_write(provider_module):
     p.system_prompt_block()
     assert p._scope_state == "hinted"
 
-    # A write into the own namespace invalidates immediately (no TTL wait).
+    # A write into the own namespace invalidates immediately (no TTL wait)…
     p._note_write("sync", "persisted")
     assert p._scope_state == "unknown"
     assert p._namespace_hint is None
 
+    # …but the recheck is still bounded by the minimum interval.
+    calls = client.calls
+    p.system_prompt_block()
+    assert client.calls == calls
+
     client.by_ns[p._namespace] = [{"rid": "own-1"}]
+    p._scope_checked_at = time.monotonic() - 31.0
     p.system_prompt_block()
     assert p._scope_state == "clean"
     assert p._namespace_hint is None
     assert "Memory scope" not in p.system_prompt_block()
+
+
+def test_writes_while_clean_do_not_trigger_rechecks(provider_module):
+    client = _client()
+    p = _provider(provider_module, client)
+    p.system_prompt_block()
+    assert p._scope_state == "clean"
+    baseline = client.calls
+
+    for _ in range(5):
+        p._note_write("sync", "persisted")
+        p.system_prompt_block()
+
+    assert p._scope_state == "clean"
+    assert client.calls == baseline  # clean cannot become false by writing
+
+
+def test_failed_recheck_drops_the_stale_hint(provider_module):
+    client = _client()
+    p = _provider(provider_module, client)
+    client.by_ns[p._config.namespace] = [{"rid": "base-1"}]
+    p.system_prompt_block()
+    assert p._scope_state == "hinted"
+
+    client.fail_with = provider_module.YantrikDBError("backend down")
+    p._scope_checked_at = time.monotonic() - 601.0
+    block = p.system_prompt_block()
+
+    assert p._scope_state == "unknown"
+    assert p._namespace_hint is None
+    assert "Memory scope" not in block
 
 
 def test_session_switch_resets_diagnostics_not_namespace(provider_module):
