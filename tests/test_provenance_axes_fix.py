@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
-import tempfile
 import time
 import types
 from unittest.mock import MagicMock
@@ -96,7 +95,10 @@ def test_delegation_lands_in_a_real_synthetic_database(provider_module, tmp_path
     cfg.db_path = str(tmp_path / "prov.yantrik")
     cfg.namespace = "prov"
     cfg.extraction_enabled = False
-    client = embedded_mod.EmbeddedYantrikDBClient(cfg)
+    try:
+        client = embedded_mod.EmbeddedYantrikDBClient(cfg)
+    except Exception as e:  # engine missing in a plain CI venv -> skip, not fail
+        pytest.skip(f"embedded engine not available: {e}")
     try:
         p = provider_module.YantrikDBMemoryProvider.__new__(provider_module.YantrikDBMemoryProvider)
         p._cron_skipped = False
@@ -141,3 +143,42 @@ def test_delegation_lands_in_a_real_synthetic_database(provider_module, tmp_path
         assert certainty == 0.8  # unchanged DDL default; patch 2 does not set it
     finally:
         client.close()
+
+
+def test_a_stated_delegation_basis_wins_over_the_default(provider_module):
+    """Mechanism must not overwrite a basis the caller actually knows."""
+    captured = {}
+
+    class FakeClient:
+        def remember(self, *a, **kw):
+            captured.update(kw)
+            return {"rid": "rid-1"}
+
+    p = provider_module.YantrikDBMemoryProvider.__new__(provider_module.YantrikDBMemoryProvider)
+    p._cron_skipped = False
+    p._config = types.SimpleNamespace(capture_delegations=True, delegation_max_len=4000)
+    p._client = FakeClient()
+    p._namespace = "prov"
+    p._session_id = "s1"
+    p._breaker_open = lambda: False
+    p._note_write = lambda *a, **k: None
+    p._warn_write_dropped = lambda *a, **k: None
+    p._record_success = lambda *a, **k: None
+    p._record_failure = lambda *a, **k: None
+    p._write_scope_metadata = lambda: {}
+    import contextlib
+
+    @contextlib.contextmanager
+    def span(name):
+        yield lambda *a, **k: None
+
+    p._write_span = span
+    p.on_delegation("task", "result", child_session_id="c1", basis="verification")
+
+    deadline = time.time() + 10
+    while not captured and time.time() < deadline:
+        time.sleep(0.02)
+
+    assert captured.get("basis") == "verification"
+    assert captured.get("author") == "subagent"
+    assert captured.get("mechanism") == "hermes_delegation"
