@@ -268,17 +268,19 @@ def find_engine_ext_path() -> str | None:
     return None
 
 
-def _with_default_provenance(metadata: Any, *, temporal_kind: str = "observation") -> Any:
+def _with_default_provenance(metadata: Any, *, temporal_kind: str = "observation",
+                             basis: str = "asserted", author: str | None = None,
+                             mechanism: str | None = None) -> Any:
     """Give every write from this plugin a provenance claim (DD-01, 2026-11-21).
 
-    Records written before this cut stay unmarked **on purpose**: their origin is
-    not knowable, and inventing one afterwards would be worse than the gap. The
-    default says the honest thing about an automatic write — the user said it
-    (``asserted``), it is an observation, not a decision.
+    Four independent axes, deliberately not collapsed:
+      * ``author``     — who said it (user / assistant / subagent / system)
+      * ``source``     — the write mechanism (user_turn / extracted / hermes_delegation)
+      * ``confidence_basis`` — what the claim rests on (asserted / verification / inference)
+      * engine ``certainty`` — how sure; NOT set here, it stays an explicit call-site decision.
 
-    Explicit values always win: a caller who knows the basis sets it. Values come
-    from the engine's own vocabulary, because ``provenance_gate_mode=enforce``
-    rejects anything else.
+    Records written before this cut stay unmarked **on purpose**: their origin is
+    not knowable, and inventing one afterwards would be worse than the gap.
     """
     if metadata is not None and not isinstance(metadata, dict):
         # Not ours to interpret; leave an input we do not understand alone
@@ -286,8 +288,12 @@ def _with_default_provenance(metadata: Any, *, temporal_kind: str = "observation
         # take this branch — a payload-free write still gets a claim.
         return metadata
     meta = dict(metadata or {})
+    if author is not None:
+        meta["author"] = author          # overwrite: the caller knows the actor
+    if mechanism is not None:
+        meta["source"] = mechanism       # mechanism, not the actor
     meta.setdefault("temporal_kind", temporal_kind)
-    meta.setdefault("confidence_basis", "asserted")
+    meta.setdefault("confidence_basis", basis)
     return meta
 
 
@@ -711,12 +717,19 @@ class EmbeddedYantrikDBClient:
         metadata: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
         supersedes_rid: str | None = None,
+        source: str | None = None,
+        author: str | None = None,
+        mechanism: str | None = None,
+        basis: str = "asserted",
     ) -> dict[str, Any]:
         safe_text = truncate_text(text, self.config.max_text_len)
         ns = namespace or self.config.namespace
         mt = memory_type or "semantic"
         dom = domain or "general"
-        metadata = _with_default_provenance(metadata)
+        metadata = _with_default_provenance(
+            metadata, basis=basis, author=author, mechanism=mechanism,
+        )
+        prov_kwargs = {"source": source} if source is not None else {}
         if supersedes_rid:
             if idempotency_key:
                 raise YantrikDBClientError(
@@ -728,7 +741,7 @@ class EmbeddedYantrikDBClient:
                     safe_text,
                     [{"target_rid": supersedes_rid, "link_type": "supersedes"}],
                     memory_type=mt, importance=float(importance),
-                    namespace=ns, domain=dom, metadata=metadata,
+                    namespace=ns, domain=dom, metadata=metadata, **prov_kwargs,
                 )
             except Exception as e:
                 raise _map_engine_error("remember(supersedes)", e) from e
@@ -737,12 +750,12 @@ class EmbeddedYantrikDBClient:
             return self._remember_idempotent(
                 safe_text, key=idempotency_key, memory_type=mt,
                 importance=float(importance), namespace=ns, domain=dom,
-                metadata=metadata,
+                metadata=metadata, source=source,
             )
         try:
             rid = self._db.record_text(
                 safe_text, memory_type=mt, importance=float(importance),
-                namespace=ns, domain=dom, metadata=metadata,
+                namespace=ns, domain=dom, metadata=metadata, **prov_kwargs,
             )
         except Exception as e:
             raise _map_engine_error("remember", e) from e
@@ -751,6 +764,7 @@ class EmbeddedYantrikDBClient:
     def _remember_idempotent(
         self, text: str, *, key: str, memory_type: str, importance: float,
         namespace: str, domain: str, metadata: dict[str, Any] | None,
+        source: str | None = None,
     ) -> dict[str, Any]:
         """Keyed write via ``record(idempotency_key=)`` (engine 0.10+).
 
@@ -766,6 +780,7 @@ class EmbeddedYantrikDBClient:
                 text=text, memory_type=memory_type, importance=importance,
                 namespace=namespace, domain=domain, metadata=metadata,
                 idempotency_key=key,
+                **({"source": source} if source is not None else {}),
             )
             return {"rid": rid, "idempotent": True}
         except AttributeError:
@@ -1624,7 +1639,11 @@ class EmbeddedYantrikDBClient:
             memory_type="procedural",
             namespace=SKILL_NAMESPACE,
             domain="skill",
-            metadata=_with_default_provenance(metadata, temporal_kind="rule"),
+            metadata=_with_default_provenance(
+                metadata, temporal_kind="rule", author="system",
+                mechanism="skill_define", basis="asserted",
+            ),
+            source="system",
         )
         return {"rid": rid, "skill_id": skill_id, "stored": True}
 
@@ -1660,7 +1679,10 @@ class EmbeddedYantrikDBClient:
             memory_type="episodic",
             namespace=OUTCOME_NAMESPACE,
             domain="skill_outcome",
-            metadata=_with_default_provenance(metadata),
+            metadata=_with_default_provenance(
+                metadata, author="system", mechanism="skill_outcome", basis="asserted",
+            ),
+            source="system",
         )
         return {"rid": rid, "skill_id": skill_id, "recorded": True}
 

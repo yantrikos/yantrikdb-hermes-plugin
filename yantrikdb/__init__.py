@@ -2643,6 +2643,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                             text,
                             namespace=namespace,
                             importance=_estimate_importance(text),
+                            source="user",
+                            author="user",
+                            mechanism="user_turn",
+                            basis="asserted",
                             metadata={
                                 "session_id": snapshot_sid,
                                 "role": "user",
@@ -2812,6 +2816,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         c.text,
                         namespace=namespace,
                         importance=cfg.extraction_certainty,
+                        source=("user" if speaker == "user" else "system"),
+                        author=speaker,
+                        mechanism="extracted",
+                        basis=(
+                            "verification" if confirmed_by_user
+                            else ("asserted" if speaker == "user" else "inference")
+                        ),
                         metadata=meta,
                     )
                     # Through _note_write_result, not a bare "persisted": a keyed
@@ -5432,6 +5443,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
         namespace = self._namespace
         session_id = self._session_id
         child_uid = kwargs.get("child_message_uid")
+        # A delegated result is an inference *by default* — but only by
+        # default. If the caller knows the evidence basis (e.g. the child
+        # verified something), it wins; the mechanism must not overwrite it.
+        basis = str(kwargs.get("basis") or "inference").strip().lower()
+        if basis not in ("asserted", "verification", "inference"):
+            basis = "inference"
+
         metadata = {
             "source": "hermes_delegation",
             "session_id": session_id,
@@ -5449,6 +5467,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         importance=0.65,
                         domain="work",
                         memory_type="episodic",
+                        source="system",
+                        author="subagent",
+                        mechanism="hermes_delegation",
+                        basis=basis,
                         metadata=metadata,
                     )
                     self._record_success()
