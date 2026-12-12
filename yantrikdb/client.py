@@ -1170,8 +1170,14 @@ class YantrikDBClient:
             body["domain"] = domain
         return self._request("POST", "/v1/recall", body)
 
-    def forget(self, rid: str) -> dict[str, Any]:
-        return self._request("POST", "/v1/forget", {"rid": rid})
+    def forget(self, rid: str, reason: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"rid": rid}
+        if reason is not None and reason.strip():
+            # The server's /v1/forget accepts an optional reason and
+            # forwards it to the tombstone (issue #139). Send it only
+            # when there is one, so a plain forget keeps its wire shape.
+            body["reason"] = reason
+        return self._request("POST", "/v1/forget", body)
 
     def get_memory(
         self, rid: str, *, allowed: set[str] | None = None

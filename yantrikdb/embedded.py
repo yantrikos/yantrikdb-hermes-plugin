@@ -828,7 +828,30 @@ class EmbeddedYantrikDBClient:
         items = list(results) if results else []
         return {"results": items, "total": len(items)}
 
-    def forget(self, rid: str) -> dict[str, Any]:
+    def forget(self, rid: str, reason: str | None = None) -> dict[str, Any]:
+        if reason is not None and not reason.strip():
+            reason = None
+        if reason is not None:
+            # The reason belongs ON the tombstone (issue #139): the engine
+            # has recorded tombstone_reason all along, but its Python
+            # binding only learned to carry one with forget_with_reason.
+            # Gate on the capability the way _get_memory_method does: a
+            # reason that cannot be recorded must fail loudly, never drop
+            # silently. A silent drop is the bug this path exists to close.
+            forget_with_reason = getattr(self._db, "forget_with_reason", None)
+            if forget_with_reason is None:
+                raise YantrikDBClientError(
+                    "forget with a reason needs a yantrikdb engine whose "
+                    "Python binding exposes forget_with_reason; the "
+                    "installed engine does not, so the reason would be "
+                    "lost. Upgrade with: pip install --upgrade yantrikdb, "
+                    "or forget without a reason."
+                )
+            try:
+                found = bool(forget_with_reason(rid, reason))
+            except Exception as e:
+                raise YantrikDBClientError(f"forget failed: {e}") from e
+            return {"rid": rid, "found": found}
         try:
             found = bool(self._db.forget(rid))
         except Exception as e:
