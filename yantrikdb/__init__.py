@@ -402,6 +402,15 @@ FORGET_SCHEMA = {
                 "type": "string",
                 "description": "Memory id returned by yantrikdb_recall or yantrikdb_remember.",
             },
+            "reason": {
+                "type": "string",
+                "description": (
+                    "Optional: why this record is being forgotten. Stored "
+                    "on the tombstone so the decision stays reviewable. "
+                    "Prefer a short stable tag (user_request, "
+                    "consolidation, conflict_burndown) over free text."
+                ),
+            },
         },
         "required": ["rid"],
     },
@@ -3243,7 +3252,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
         rid = (args.get("rid") or "").strip()
         if not rid:
             return tool_error("Missing required parameter: rid")
-        resp = self._require_client().forget(rid)
+        reason = (args.get("reason") or "").strip() or None
+        client = self._require_client()
+        # Pass the reason only when one was supplied, so a plain forget
+        # keeps the exact call shape it has today; a supplied reason is
+        # recorded on the tombstone (issue #139).
+        resp = client.forget(rid, reason) if reason else client.forget(rid)
         self._record_success()
         return json.dumps({"rid": rid, "found": bool(resp.get("found", False))})
 
@@ -3647,7 +3661,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 forgotten: list[dict[str, Any]] = []
                 for rid in forget_rids:
                     try:
-                        resp = client.forget(rid)
+                        resp = client.forget(rid, "hygiene_cleanup")
                         found = bool(resp.get("found", False))
                     except YantrikDBError as e:
                         forgotten.append({"rid": rid, "error": str(e)})
