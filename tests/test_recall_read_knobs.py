@@ -49,12 +49,29 @@ def test_embedded_include_consolidated_reaches_the_engine(embedded):
     assert c._db.recall.call_args.kwargs["include_consolidated"] is True
 
 
-def test_embedded_defaults_stay_false(embedded):
+def test_plain_recall_does_not_change_the_engine_call(embedded):
+    """Backward compatibility: a plain recall must send *nothing* new.
+
+    An engine from 0.12.1 on (the manifest's floor) may not accept these
+    keywords at all, so passing `False` explicitly would be a TypeError on a
+    supported engine. Absence, not `False`, is the contract.
+    """
     c = _embedded_client(embedded)
     c.recall("q")
     kw = c._db.recall.call_args.kwargs
-    assert kw["skip_reinforce"] is False
-    assert kw["include_consolidated"] is False
+    assert "skip_reinforce" not in kw
+    assert "include_consolidated" not in kw
+
+
+def test_as_of_refuses_the_read_knobs_instead_of_ignoring_them(embedded):
+    """`recall_as_of` takes neither switch; silently ignoring them would answer
+    a read-only question with a writing call."""
+    c = _embedded_client(embedded)
+    with pytest.raises(Exception) as exc:
+        c.recall("q", as_of=1.0, skip_reinforce=True)
+    assert "as_of" in str(exc.value)
+    with pytest.raises(Exception):
+        c.recall("q", as_of=1.0, include_consolidated=True)
 
 
 def test_http_refuses_skip_reinforce_instead_of_ignoring_it(client_module):
