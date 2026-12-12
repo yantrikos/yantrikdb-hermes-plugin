@@ -802,7 +802,34 @@ class EmbeddedYantrikDBClient:
         domain: str | None = None,
         include_superseded: bool = False,
         as_of: float | None = None,
+        skip_reinforce: bool = False,
+        include_consolidated: bool = False,
     ) -> dict[str, Any]:
+        # Two read knobs the engine has had for a long time and the client never
+        # exposed:
+        #   * `skip_reinforce` — recall normally counts as an access and bumps
+        #     access_count / last_access / half_life of every hit. A caller that
+        #     only wants to *look* (evaluation, debugging, a dry run) had no way
+        #     to say so, so every reader wrote.
+        #   * `include_consolidated` — the engine admits `consolidation_status =
+        #     'consolidated'` rows only with this flag (engine default: false).
+        #     Without it, consolidation silently removes sources from recall.
+        # `recall_as_of` takes neither switch. Refuse the combination instead of
+        # silently returning a result that ignores what was asked for — the same
+        # discipline the superseded/as_of pair already follows.
+        if as_of is not None and (skip_reinforce or include_consolidated):
+            raise YantrikDBClientError(
+                "skip_reinforce/include_consolidated are not available with as_of: "
+                "the engine's historical recall takes neither switch"
+            )
+        # Only forward what was asked for. Passing `skip_reinforce=False` to an
+        # engine that predates the keyword would be a TypeError, and the client
+        # still admits engines from 0.12.1 on.
+        extra: dict[str, Any] = {}
+        if skip_reinforce:
+            extra["skip_reinforce"] = True
+        if include_consolidated:
+            extra["include_consolidated"] = True
         try:
             if as_of is not None:
                 results = self._db.recall_as_of(
@@ -822,6 +849,7 @@ class EmbeddedYantrikDBClient:
                     domain=domain,
                     memory_type=memory_type,
                     include_superseded=bool(include_superseded),
+                    **extra,
                 )
         except Exception as e:
             raise _map_engine_error("recall", e) from e
