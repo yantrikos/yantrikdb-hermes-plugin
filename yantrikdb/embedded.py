@@ -802,7 +802,18 @@ class EmbeddedYantrikDBClient:
         domain: str | None = None,
         include_superseded: bool = False,
         as_of: float | None = None,
+        skip_reinforce: bool = False,
+        include_consolidated: bool = False,
     ) -> dict[str, Any]:
+        # Two read knobs the engine has had for a long time and the client never
+        # exposed:
+        #   * `skip_reinforce` — recall normally counts as an access and bumps
+        #     access_count / last_access / half_life of every hit. A caller that
+        #     only wants to *look* (evaluation, debugging, a dry run) had no way
+        #     to say so, so every reader wrote.
+        #   * `include_consolidated` — the engine admits `consolidation_status =
+        #     'consolidated'` rows only with this flag (engine default: false).
+        #     Without it, consolidation silently removes sources from recall.
         try:
             if as_of is not None:
                 results = self._db.recall_as_of(
@@ -822,6 +833,8 @@ class EmbeddedYantrikDBClient:
                     domain=domain,
                     memory_type=memory_type,
                     include_superseded=bool(include_superseded),
+                    skip_reinforce=bool(skip_reinforce),
+                    include_consolidated=bool(include_consolidated),
                 )
         except Exception as e:
             raise _map_engine_error("recall", e) from e
