@@ -403,6 +403,114 @@ def reset_engine_cache() -> None:
     """Drop all cached engines (tests; not part of the provider surface)."""
     with _ENGINE_CACHE_LOCK:
         _ENGINE_CACHE.clear()
+        _QUICKCHECK_VERDICTS.clear()
+
+
+# ---------------------------------------------------------------------------
+# quick_check at open
+#
+# A store can be damaged outside the engine's control. The shape that
+# produced this guard: an outside VACUUM rebuilt a live store under its
+# engine holders, a stale holder committed the pre-VACUUM page 1 into the
+# rebuilt file, and the damage surfaced only when a fresh reader walked
+# into it — while other holders kept writing into the broken file. The
+# embedded path ran no integrity check at open, so a damaged store was
+# trusted silently.
+#
+# On the engine-cache MISS path in __init__ (once per process per store,
+# before the engine is constructed) the client runs PRAGMA quick_check
+# in a short-lived subprocess: read-only URI open, never an in-process
+# stdlib connection (a second SQLite library inside the engine's process
+# is a taint, and its close can unlink the store's -wal/-shm files). The
+# verdict is cached per store path for the process lifetime.
+#
+# Failure behaviour is fail-closed for writes: every mutating method on
+# the client raises YantrikDBStoreIntegrityError via _require_writable;
+# reads proceed and the failure is logged at ERROR. A subprocess error
+# or timeout counts as failure. There is NO automatic restore: an
+# outside rewrite landing on a held store is exactly the shape that
+# caused the corruption this guard exists to catch. A store that does
+# not exist yet passes (the engine creates it; there is nothing to
+# check).
+# ---------------------------------------------------------------------------
+
+_QUICKCHECK_VERDICTS: dict[str, bool] = {}
+_QUICKCHECK_TIMEOUT_S = 180
+
+
+class YantrikDBStoreIntegrityError(YantrikDBServerError):
+    """The store failed PRAGMA quick_check at open; writes are refused."""
+
+
+def _run_quickcheck_subprocess(db_path: str) -> bool:
+    """PRAGMA quick_check against db_path in a short-lived subprocess.
+
+    Returns True only when every quick_check row reads "ok". Any
+    failure (nonzero exit, timeout, unparseable output) returns False.
+    """
+    import subprocess
+    import sys
+
+    prog = (
+        "import sqlite3, sys\n"
+        "from pathlib import Path\n"
+        "uri = Path(sys.argv[1]).resolve().as_uri() + '?mode=ro'\n"
+        "conn = sqlite3.connect(uri, uri=True, timeout=30)\n"
+        "try:\n"
+        "    rows = [r[0] for r in conn.execute('PRAGMA quick_check')]\n"
+        "    if rows and all(r == 'ok' for r in rows):\n"
+        "        print('OK')\n"
+        "    else:\n"
+        "        print('BAD ' + '; '.join(str(r) for r in rows[:5]))\n"
+        "finally:\n"
+        "    conn.close()\n"
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", prog, db_path],
+            capture_output=True, text=True, timeout=_QUICKCHECK_TIMEOUT_S,
+        )
+    except Exception:
+        logger.exception(
+            "quick_check subprocess failed to run for db=%s", db_path,
+        )
+        return False
+    if proc.returncode != 0:
+        logger.error(
+            "quick_check subprocess failed for db=%s: rc=%d: %s",
+            db_path, proc.returncode, (proc.stderr or "").strip()[:300],
+        )
+        return False
+    out = (proc.stdout or "").strip()
+    if out == "OK":
+        return True
+    logger.error(
+        "quick_check reported problems for db=%s: %s", db_path, out[:300],
+    )
+    return False
+
+
+def _store_quickcheck_ok(db_path: str) -> bool:
+    """Once-per-process-per-store quick_check verdict (cached)."""
+    key = os.path.abspath(db_path)
+    with _ENGINE_CACHE_LOCK:
+        verdict = _QUICKCHECK_VERDICTS.get(key)
+    if verdict is not None:
+        return verdict
+    if not os.path.exists(db_path):
+        verdict = True
+    else:
+        verdict = _run_quickcheck_subprocess(db_path)
+    with _ENGINE_CACHE_LOCK:
+        _QUICKCHECK_VERDICTS[key] = verdict
+    if not verdict:
+        logger.error(
+            "YantrikDB store FAILED quick_check at open: db=%s. Writes "
+            "through this process's embedded clients are refused; reads "
+            "continue. No automatic restore will be attempted.",
+            db_path,
+        )
+    return verdict
 
 
 class EmbeddedYantrikDBClient:
@@ -421,6 +529,7 @@ class EmbeddedYantrikDBClient:
 
         db_path = config.db_path or _default_db_path()
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._db_path = db_path
 
         # Reuse an already-open engine for this database + embedder when one
         # exists in this process (see the cache notes above). Checked BEFORE
@@ -432,12 +541,26 @@ class EmbeddedYantrikDBClient:
                 cached = _ENGINE_CACHE.get(cache_key)
             if cached is not None:
                 self._db = cached
+                self._store_ok = _store_quickcheck_ok(db_path)
                 logger.info(
                     "YantrikDB embedded backend ready (shared engine): "
                     "db=%s namespace=%s",
                     db_path, config.namespace,
                 )
                 return
+
+        # quick_check at open: runs on this cache-miss path, before
+        # the engine is constructed for the store. A failed verdict
+        # does not stop the open (reads continue, loudly logged) but
+        # every write path on this client refuses via _require_writable.
+        # See _store_quickcheck_ok above.
+        self._store_ok = _store_quickcheck_ok(db_path)
+        if not self._store_ok:
+            logger.error(
+                "YantrikDB embedded client opened with WRITES "
+                "REFUSED (store failed quick_check at open): db=%s",
+                db_path,
+            )
 
         # Embedder selection — five paths, evaluated in order:
         #   1. YANTRIKDB_EMBEDDER_CLASS (most flexible escape hatch)
@@ -660,6 +783,7 @@ class EmbeddedYantrikDBClient:
         source the learning loop counts — without rows here, ``run_learning()``
         reports ``insufficient_evidence`` however many impressions exist.
         """
+        self._require_writable("recall_feedback")
         if feedback not in ("relevant", "irrelevant"):
             raise YantrikDBError(
                 f"feedback must be 'relevant' or 'irrelevant', got {feedback!r}"
@@ -682,6 +806,7 @@ class EmbeddedYantrikDBClient:
 
         Not a deletion: the engine records the label and keeps the memory.
         """
+        self._require_writable("reject_recalled")
         ids = [str(r) for r in rids if r]
         if not ids:
             raise YantrikDBError("rids must name at least one memory")
@@ -696,7 +821,31 @@ class EmbeddedYantrikDBClient:
             "status": "ok",
             "engine": "embedded",
             "embedder_attached": bool(self._db.has_embedder()),
+            "store_quickcheck_ok": bool(getattr(self, "_store_ok", True)),
         }
+
+    def _require_writable(self, operation: str) -> None:
+        """Fail closed for writes when the store failed quick_check
+        at open.
+
+        The verdict is set in __init__ from the once-per-process
+        quick_check (see _store_quickcheck_ok). Reads never call
+        this; every mutating method calls it first, so this
+        process never writes into a store that failed its
+        open-time check.
+        """
+        if not getattr(self, "_store_ok", True):
+            db_path = (
+                getattr(self, "_db_path", "")
+                or getattr(self.config, "db_path", "")
+                or "(default path)"
+            )
+            raise YantrikDBStoreIntegrityError(
+                f"YantrikDB store at {db_path} failed PRAGMA "
+                f"quick_check at open; write refused ({operation}). "
+                "Reads remain available. Investigate the store; "
+                "no automatic restore is attempted."
+            )
 
     # -- Memory ops ---------------------------------------------------
 
@@ -712,6 +861,7 @@ class EmbeddedYantrikDBClient:
         idempotency_key: str | None = None,
         supersedes_rid: str | None = None,
     ) -> dict[str, Any]:
+        self._require_writable("remember")
         safe_text = truncate_text(text, self.config.max_text_len)
         ns = namespace or self.config.namespace
         mt = memory_type or "semantic"
@@ -829,6 +979,7 @@ class EmbeddedYantrikDBClient:
         return {"results": items, "total": len(items)}
 
     def forget(self, rid: str) -> dict[str, Any]:
+        self._require_writable("forget")
         try:
             found = bool(self._db.forget(rid))
         except Exception as e:
@@ -919,6 +1070,7 @@ class EmbeddedYantrikDBClient:
         engine's NoEmbedder surfaces here as a client error rather than a
         silent half-write.
         """
+        self._require_writable("correct")
         # Checked BEFORE the write: an unauthorised correction must leave the
         # row untouched and write no revision row. A missing rid and a foreign
         # one take the same path, so the refusal is not an existence oracle.
@@ -966,6 +1118,7 @@ class EmbeddedYantrikDBClient:
         run_personality: bool = False,
         consolidation_limit: int | None = None,
     ) -> dict[str, Any]:
+        self._require_writable("think")
         # NO `namespace` KEY HERE, and no namespace parameter — see issue #87.
         # `think()` is store-wide on every backend and always has been. The
         # engine's ThinkConfig has no namespace field, and the server's
@@ -1023,6 +1176,7 @@ class EmbeddedYantrikDBClient:
         engine-internal bookkeeping the agent shouldn't have to know
         about.
         """
+        self._require_writable("acknowledge_trigger")
         try:
             self._db.deliver_trigger(trigger_id)
             ok = self._db.acknowledge_trigger(trigger_id)
@@ -1034,6 +1188,7 @@ class EmbeddedYantrikDBClient:
 
     def dismiss_trigger(self, trigger_id: str) -> dict[str, Any]:
         """Close a trigger without acting on it (agent declined)."""
+        self._require_writable("dismiss_trigger")
         try:
             ok = self._db.dismiss_trigger(trigger_id)
         except Exception as e:
@@ -1047,6 +1202,7 @@ class EmbeddedYantrikDBClient:
 
         Auto-delivers first, matching the engine's lifecycle requirement.
         """
+        self._require_writable("act_on_trigger")
         try:
             self._db.deliver_trigger(trigger_id)
             ok = self._db.act_on_trigger(trigger_id)
@@ -1065,6 +1221,7 @@ class EmbeddedYantrikDBClient:
         new_text: str | None = None,
         resolution_note: str | None = None,
     ) -> dict[str, Any]:
+        self._require_writable("resolve_conflict")
         # #131: the tool's vocabulary is not the engine's. Refuse an unknown
         # name here, and translate the two the engine does not know.
         check_resolve_strategy(strategy)
@@ -1135,6 +1292,7 @@ class EmbeddedYantrikDBClient:
         weight: float | None = None,
         namespace: str | None = None,
     ) -> dict[str, Any]:
+        self._require_writable("relate")
         # Conditionally pass namespace so older engines that don't accept
         # the kwarg keep working. When the provider derives a workspace-
         # scoped namespace, this routes the edge into that namespace
@@ -1237,6 +1395,8 @@ class EmbeddedYantrikDBClient:
         mode worth handling in exactly one place: an engine older than 0.11.0
         has none of them, which must read as "upgrade" and not as a crash.
         """
+        if action not in ("list", "inspect"):
+            self._require_writable(f"pack {action}")
         db = self._db
         try:
             if action == "list":
@@ -1429,6 +1589,7 @@ class EmbeddedYantrikDBClient:
         namespace: str | None = None,
         max_turns: int = 10,
     ) -> dict[str, Any]:
+        self._require_writable("record_turn")
         try:
             self._db.record_turn(
                 namespace or self.config.namespace,
@@ -1456,6 +1617,7 @@ class EmbeddedYantrikDBClient:
         return {"turns": list(out) if out else []}
 
     def clear_turns(self, *, namespace: str | None = None) -> dict[str, Any]:
+        self._require_writable("clear_turns")
         try:
             self._db.clear_turns(namespace or self.config.namespace)
         except AttributeError:
@@ -1474,6 +1636,7 @@ class EmbeddedYantrikDBClient:
         priority: str = "medium",
         parent_id: str | None = None,
     ) -> dict[str, Any]:
+        self._require_writable("task_add")
         try:
             tid = self._db.task_add(
                 namespace or self.config.namespace,
@@ -1513,6 +1676,7 @@ class EmbeddedYantrikDBClient:
         self, task_id: str, *, status: str | None = None,
         priority: str | None = None,
     ) -> dict[str, Any]:
+        self._require_writable("task_update")
         try:
             self._db.task_update(task_id, status=status, priority=priority)
         except AttributeError:
@@ -1522,6 +1686,7 @@ class EmbeddedYantrikDBClient:
         return {"id": task_id, "updated": True}
 
     def task_delete(self, task_id: str) -> dict[str, Any]:
+        self._require_writable("task_delete")
         try:
             self._db.task_delete(task_id)
         except AttributeError:
@@ -1583,6 +1748,7 @@ class EmbeddedYantrikDBClient:
         version: str | None = None,
         supersedes_skill_id: str | None = None,
     ) -> dict[str, Any]:
+        self._require_writable("skill_define")
         # Reproduce server-side schema validation client-side. These
         # raise YantrikDBClientError so the provider's 4xx handling
         # surfaces them without tripping the breaker.
@@ -1635,6 +1801,7 @@ class EmbeddedYantrikDBClient:
         *,
         note: str | None = None,
     ) -> dict[str, Any]:
+        self._require_writable("skill_outcome")
         # Append-only event log. NO auto-rollup of success_count on the
         # parent skill record — agent-layer pedagogy decision per
         # yantrikdb-server's "schema not semantics" rule (matches the
