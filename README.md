@@ -20,7 +20,7 @@ This repository **is** the canonical distribution. Per Hermes maintainer guidanc
 ## Quick install
 
 ```bash
-pip install yantrikdb-hermes-plugin   # ~23 MB download, no torch; same Python env as Hermes
+pip install yantrikdb-hermes-plugin   # ~53 MB download, no torch (model2vec is a hard dep since v0.28.0); same Python env as Hermes
 yantrikdb-hermes install              # registers the plugin with Hermes
 hermes memory setup                   # → select "yantrikdb"
 ```
@@ -369,7 +369,7 @@ The differentiator versus other Hermes memory plugins is not the vector store �
 | Why did a memory rank? | ¯\\_(ツ)_/¯ | every `recall()` result carries a `why_retrieved` reason list |
 | Cross-entity recall | semantic-only | graph edges from `relate()` boost related memories |
 
-Thirteen tools exposed to the agent by default: `yantrikdb_remember`, `_recall`, `_links`, `_forget`, `_think`, `_conflicts`, `_resolve_conflict`, `_relate`, `_stats`, plus the trigger-lifecycle consumers `_pending_triggers`, `_acknowledge_trigger`, `_dismiss_trigger`, `_act_on_trigger` (v0.4.13+). Three additional **opt-in** skill tools (v0.3.0+): `_skill_search`, `_skill_define`, `_skill_outcome` — see [Skills](#skills-opt-in-v030) below.
+Nine tools exposed to the agent by default — the `core` profile (see [Context cost](#context-cost) below for the full accounting): `yantrikdb_remember`, `_recall`, `_forget`, `_reject_recalled`, `_links`, `_relate`, `_conflicts`, `_resolve_conflict`, `_tasks`. Nothing else loses functionality by staying out of `core`: `_think` runs automatically at session end, conflicts/hygiene surface in the system prompt regardless of profile, and `_stats`, `_get_memory`, `_correct`, and the trigger-lifecycle tools (`_pending_triggers`, `_acknowledge_trigger`, `_dismiss_trigger`, `_act_on_trigger`, v0.4.13+) are one `YANTRIKDB_TOOL_PROFILE=full` away. Three additional **opt-in** skill tools (v0.3.0+): `_skill_search`, `_skill_define`, `_skill_outcome` — see [Skills](#skills-opt-in-v030) below.
 
 ### Tool response envelope (v0.4.16+)
 
@@ -544,7 +544,7 @@ DeepSeek wasn't told the reason codes existed; it parsed them from the tool resp
 | `recall_text` p99 | 67.2 ms | 13.24 ms |
 | Cold start | n/a | 77 ms (one-time) |
 | Required infrastructure | yantrikdb-server + token | none |
-| `pip install` footprint | wheel + requests | wheel + yantrikdb + requests (~23 MB download, no torch); grows to ~53 MB once `model2vec` lands as a hard dependency in the next release (merged to `main`, unreleased — #92) |
+| `pip install` footprint | wheel + requests | wheel + yantrikdb + requests + `model2vec` (~53 MB download, no torch) — `model2vec` became a hard dependency in v0.28.0 (#92) |
 
 Even embedded p99 tail latency is faster than HTTP p50 — bad-case embedded beats typical-case HTTP. Long-running soak validation is in progress upstream ([yantrikos/yantrikdb saga task #2](https://github.com/yantrikos/yantrikdb)); these numbers are 100-iteration micro-benchmarks, not 24-hour production traces.
 
