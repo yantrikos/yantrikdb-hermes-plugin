@@ -8,6 +8,7 @@ a package, mirroring how Hermes' plugins_memory/__init__.py does it.
 from __future__ import annotations
 
 import importlib.util
+import os
 import json
 import sys
 import types
@@ -180,50 +181,22 @@ def _reset_engine_cache():
 
 @pytest.fixture(autouse=True)
 def _clean_yantrikdb_env(monkeypatch):
-    for var in (
-        "YANTRIKDB_URL",
-        "YANTRIKDB_TOKEN",
-        "YANTRIKDB_NAMESPACE",
-        "YANTRIKDB_TOP_K",
-        "YANTRIKDB_READ_TIMEOUT",
-        "YANTRIKDB_CONNECT_TIMEOUT",
-        "YANTRIKDB_RETRY_TOTAL",
-        "YANTRIKDB_MAX_TEXT_LEN",
-        "YANTRIKDB_MODE",
-        "YANTRIKDB_DB_PATH",
-        "YANTRIKDB_EMBEDDER",
-        "YANTRIKDB_EMBEDDER_CLASS",
-        "YANTRIKDB_EMBEDDER_MODEL2VEC",
-        "YANTRIKDB_EMBEDDER_HF",
-        "YANTRIKDB_EMBEDDING_DIM",
-        "YANTRIKDB_SKILLS_ENABLED",
-        "YANTRIKDB_SYNC_USER_MESSAGES",
-        "YANTRIKDB_AUTO_THINK_ON_SESSION_END",
-        "YANTRIKDB_AUTO_ACKNOWLEDGE_TRIGGERS",
-        "YANTRIKDB_OWNER_SCOPING",
-        "YANTRIKDB_INCLUDE_BASE_NAMESPACE_RECALL",
-        "YANTRIKDB_INCLUDE_LEGACY_ACTOR_NAMESPACE_RECALL",
-        "YANTRIKDB_IDENTITY_MAP_PATH",
-        "YANTRIKDB_IDENTITY_MAP_JSON",
-        "YANTRIKDB_SELF_TUNING_RECALL",
-        "YANTRIKDB_SELF_TUNING_MAX_BOOST",
-        "YANTRIKDB_SURFACE_HYGIENE",
-        "YANTRIKDB_HYGIENE_MAX_SURFACED",
-        "YANTRIKDB_CONVERSATION_BUFFER_ENABLED",
-        "YANTRIKDB_CONVERSATION_BUFFER_MAX_TURNS",
-        "YANTRIKDB_SURFACE_CONVERSATION_BUFFER",
-        "YANTRIKDB_CONVERSATION_BUFFER_SURFACE_LIMIT",
-        "YANTRIKDB_AUTO_GAP_TASKS",
-        "YANTRIKDB_GAP_TASK_MAX",
-        "YANTRIKDB_GAP_TASK_MIN_COUNT",
-        "YANTRIKDB_GAP_MAX_AVG_TOP_SCORE",
-        "YANTRIKDB_SURFACE_AGENDA",
-        "YANTRIKDB_AGENDA_MAX_ITEMS",
-        "YANTRIKDB_TOOL_PROFILE",
-        "YANTRIKDB_FLEET_VIEW",
-        "YANTRIKDB_PACKS_ENABLED",
-        "YANTRIKDB_SHARE_ENGINE",
-    ):
+    """No test may inherit the operator's deployment environment.
+
+    This used to enumerate the variables it knew about. That list is 42 entries
+    long while the code reads 74 distinct `YANTRIKDB_*` names, so every setting
+    added since the list was written was a hole: on a host that runs the plugin
+    as a service, those values leak into the tests and fail them.
+
+    Measured on release 0.34.0, engine 0.28.0:
+
+        $ YANTRIKDB_AUTO_RECALL_MIN_SCORE=0.99 python -m pytest tests/ -q
+        6 failed, 681 passed      (baseline without the variable: 1 failed, 686 passed)
+
+    Same for YANTRIKDB_AUTO_RECALL_TOKEN_BUDGET. The lesson is not "add those two
+    names" — it is that a prefix sweep is the only list that stays complete.
+    """
+    for var in [name for name in os.environ if name.startswith("YANTRIKDB_")]:
         monkeypatch.delenv(var, raising=False)
     yield
 
