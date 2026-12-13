@@ -334,11 +334,16 @@ RECALL_SCHEMA = {
                 "items": {"type": "string"},
                 "description": (
                     "v0.6+: list of rids (from a PRIOR recall) that proved "
-                    "useful. Reinforces them so future recalls rank them "
-                    "higher. Only takes effect when self-tuning recall is "
-                    "enabled (YANTRIKDB_SELF_TUNING_RECALL=true); otherwise "
-                    "ignored. Pass the rids you actually relied on after "
-                    "acting on a recall result."
+                    "useful. Two consumers, switched separately: the engine "
+                    "always records each rid as an explicit relevance label, "
+                    "the strongest evidence its learning loop "
+                    "(run_learning()) counts and the only kind an agent "
+                    "supplies directly (without explicit labels, learning "
+                    "needs 50 preference-bearing episodes of weaker implicit "
+                    "evidence instead of 20); the local self-tuning re-rank "
+                    "boost applies only when self-tuning recall is enabled "
+                    "(YANTRIKDB_SELF_TUNING_RECALL=true). Pass the rids you "
+                    "actually relied on after acting on a recall result."
                 ),
             },
             "include_superseded": {
