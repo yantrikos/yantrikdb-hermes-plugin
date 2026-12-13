@@ -346,6 +346,23 @@ RECALL_SCHEMA = {
                     "actually relied on after acting on a recall result."
                 ),
             },
+            "demote": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "List of rids (from a PRIOR recall) that were "
+                    "surfaced but did NOT fit — the negative side of the same "
+                    "event as `reinforce`. The engine forms a preference pair "
+                    "only between a positive and a negative label of the SAME "
+                    "query (engine/learning.rs), and a label only binds to a "
+                    "record that has a recent impression, so this fills the half "
+                    "that positives alone cannot. Pass the rids you looked at "
+                    "and discarded. Softer sibling: `yantrikdb_reject_recalled` "
+                    "writes a `rejected_refine` label at half the weight, for a "
+                    "memory that keeps surfacing wrongly — use that one when the "
+                    "memory itself is the problem, not this recall's result."
+                ),
+            },
             "include_superseded": {
                 "type": "boolean",
                 "description": (
@@ -1131,7 +1148,12 @@ REJECT_RECALLED_SCHEMA = {
         "answered. Not a deletion — nothing is forgotten; the engine records the "
         "irrelevance as a label, and that label is what the learning loop counts. "
         "Use it when a recall surfaces something wrong, especially when the same "
-        "wrong memory keeps coming back."
+        "wrong memory keeps coming back. The sibling signal is `demote=[rids]` on "
+        "`yantrikdb_recall`: it writes an `explicit` negative at full weight for a "
+        "result you looked at and discarded in that same recall, while this tool "
+        "writes `rejected_refine` at half weight. Pick `demote` when the result was "
+        "not useful for the query, this tool when it is wrong often enough that the "
+        "memory itself needs correcting."
     ),
     "parameters": {
         "type": "object",
@@ -3219,6 +3241,23 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     )
                 except Exception as e:  # noqa: BLE001
                     logger.debug("YantrikDB recall_feedback(%s) failed: %s", _rid, e)
+                    break
+
+        # The other half of the pair. The engine forms pairs only between a
+        # positive and a negative label of the same query, so positives alone
+        # can never train it. Same discipline as above: never fatal.
+        demote_rids = _coerce_str_list(args.get("demote"))
+        if demote_rids:
+            client = self._require_client()
+            for _rid in demote_rids:
+                if _rid in reinforce_rids:
+                    continue  # one rid cannot be both sides of one pair
+                try:
+                    client.recall_feedback(
+                        _rid, "irrelevant", query_text=query,
+                    )
+                except Exception as e:  # noqa: BLE001
+                    logger.debug("YantrikDB recall_feedback(%s, irrelevant) failed: %s", _rid, e)
                     break
 
         if self_tuning and reinforce_rids:
