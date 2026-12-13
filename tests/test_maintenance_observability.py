@@ -98,7 +98,7 @@ def test_open_breaker_names_its_gate(provider_module, mock_client, monkeypatch, 
 
 def test_completed_pass_is_recorded(provider_module, mock_client, monkeypatch, tmp_path):
     p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
-    p._run_maintenance = lambda reason: True
+    p._run_maintenance = lambda reason, **kw: True
     _open_floor(p)
     _tick(p, CADENCE)
     assert p._maintenance_state == "completed"
@@ -109,7 +109,7 @@ def test_completed_pass_is_recorded(provider_module, mock_client, monkeypatch, t
 def test_failed_pass_releases_the_turn_slot(provider_module, mock_client, monkeypatch, tmp_path):
     """The slot is claimed before the pass starts; a failure must give it back."""
     p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
-    p._run_maintenance = lambda reason: False
+    p._run_maintenance = lambda reason, **kw: False
     _open_floor(p)
     before_at = p._last_maintenance_at
 
@@ -123,7 +123,7 @@ def test_failed_pass_releases_the_turn_slot(provider_module, mock_client, monkey
 def test_failure_state_survives_into_the_next_turn(provider_module, mock_client, monkeypatch, tmp_path):
     """A failed pass is not overwritten by 'below cadence' until the next gate run."""
     p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
-    p._run_maintenance = lambda reason: False
+    p._run_maintenance = lambda reason, **kw: False
     _open_floor(p)
     _tick(p, CADENCE)
     assert p._maintenance_state == "failed"
@@ -139,7 +139,7 @@ def _blocked_failing_pass(p, turn: int = CADENCE):
     started = threading.Event()
     release = threading.Event()
 
-    def slow_failure(reason):
+    def slow_failure(reason, **kwargs):
         started.set()
         assert release.wait(5), "the test never released the pass"
         return False

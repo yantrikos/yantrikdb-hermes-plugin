@@ -7,6 +7,7 @@ really taken from the same request under the host's hook order.
 """
 from __future__ import annotations
 
+import json
 import sys as _sys
 import threading
 import time
@@ -289,6 +290,21 @@ def test_hygiene_consolidation_respects_the_maintenance_lock(make):
         assert c.think_calls == 0
     finally:
         p._maintenance_lock.release()
+
+
+def test_hygiene_consolidation_settles_state_on_unexpected_error(make):
+    """Review finding 1: a non-YantrikDBError must not leave the state at running."""
+    p, c = make()
+
+    def boom(**_kwargs):
+        raise TypeError("signature changed")
+
+    c.think = boom
+    out = p._do_hygiene({"action": "apply", "consolidate": True})
+    data = json.loads(out)
+    assert p._maintenance_state == "failed"
+    assert "TypeError" in data["consolidate_error"]
+    assert data["consolidated"] == 0
 
 
 def test_publish_rejects_a_stale_session_key(make):

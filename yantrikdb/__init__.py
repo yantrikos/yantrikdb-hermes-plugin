@@ -3909,8 +3909,20 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         self._maintenance_state = "completed"
                     except YantrikDBError as e:
                         self._maintenance_state = "failed"
+                        result["consolidated"] = 0
                         result["consolidate_error"] = str(e)
+                    except Exception as e:
+                        # settle the state for every outcome, not only the engine's
+                        # own error type: a TypeError from a changed signature or an
+                        # AttributeError from a non-dict return used to leave it at
+                        # "running" forever on this entry point.
+                        self._maintenance_state = "failed"
+                        result["consolidated"] = 0
+                        result["consolidate_error"] = f"{type(e).__name__}: {e}"
+                        logger.exception("YantrikDB consolidate failed")
                     finally:
+                        if self._maintenance_state == "running":
+                            self._maintenance_state = "failed"
                         self._maintenance_lock.release()
             forget_rids = _coerce_str_list(args.get("forget_rids"))
             if forget_rids:
@@ -5206,23 +5218,34 @@ class YantrikDBMemoryProvider(MemoryProvider):
         else:
             logger.debug("YantrikDB %s think failed: %s", reason, error)
 
-    def _run_maintenance(self, *, reason: str) -> bool:
+    def _run_maintenance(self, *, reason: str, outcome: list[str] | None = None) -> bool:
         """Consolidate, then close the self-directing loop — under one lock, end to end.
 
         Shared by session end, the periodic cadence and the explicit think tool so the
         work never depends on how the host happens to bound sessions. The lock covers
         the **whole** cycle (think, trigger drain, gap tasks): those steps write, and a
         second pass entering between them would interleave writes on the same records.
+
+        ``outcome`` is the caller-owned tri-state channel. The periodic thread passes a
+        local list and decides from it, instead of reading ``_maintenance_state`` after
+        another pass may already have overwritten it.
         """
+        def settle(result: str) -> None:
+            self._maintenance_state = result
+            if outcome is not None:
+                outcome.append(result)
+
         if self._client is None or self._config is None:
+            settle("skipped")
             return False
         if self._breaker_open() or self._maintenance_shutdown:
+            settle("skipped")
             return False
         if not self._maintenance_lock.acquire(blocking=False):
             # Another pass holds the lock: that is serialization working, not a
             # failure. Recorded as a skip so the cadence does not warn about it.
-            self._maintenance_state = "skipped"
             self._maintenance_skip_reason = "another pass is running"
+            settle("skipped")
             logger.debug("YantrikDB maintenance skipped (%s): another pass is running", reason)
             return False
         try:
@@ -5268,6 +5291,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     self._auto_acknowledge_pending_triggers()
                 if self._config.auto_gap_tasks and not self._maintenance_shutdown:
                     self._auto_gap_tasks()
+            settle("completed" if ok else "failed")
             return ok
         finally:
             self._maintenance_lock.release()
@@ -5593,6 +5617,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
 
         def _run() -> None:
             ok = False
+            outcome: list[str] = []
             try:
                 try:
                     # _run_maintenance already runs auto-ack + gap-tasks when
@@ -5600,21 +5625,28 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     # scanned gaps twice per cadence — wasted round-trips today,
                     # a double-write the moment either helper gains a
                     # non-idempotent step (2026-08-15 downstream audit).
-                    ok = self._run_maintenance(reason="periodic")
+                    ok = self._run_maintenance(reason="periodic", outcome=outcome)
                 except YantrikDBError as e:
+                    if not outcome:
+                        outcome.append("failed")
                     logger.warning("YantrikDB periodic maintenance failed: %s", e)
-                except BaseException:  # noqa: BLE001 - the state must settle either way
+                except Exception:  # noqa: BLE001 - the state must settle either way
                     # Anything else (a TypeError from a changed engine signature, a
                     # KeyError in a helper) used to kill the thread with the state
                     # still "running" and the cadence slot unrestored, so the next
-                    # turns reported a pass that never ended.
+                    # turns reported a pass that never ended. SystemExit and
+                    # KeyboardInterrupt are not ours to swallow.
+                    if not outcome:
+                        outcome.append("failed")
                     logger.exception("YantrikDB periodic maintenance raised")
             finally:
-                # Settles in every case, including an abort: a state stuck at
-                # "running" is indistinguishable from a pass that never ends.
-                if ok:
+                # Settles from the thread's own outcome, not from shared state that
+                # another pass may have overwritten between the lock-busy branch and
+                # this point.
+                result = outcome[-1] if outcome else ("completed" if ok else "failed")
+                if result == "completed":
                     self._maintenance_state = "completed"
-                elif self._maintenance_state == "skipped":
+                elif result == "skipped":
                     # Another pass held the lock; that is serialization working,
                     # not a failure. Do not turn it into a warning.
                     pass
