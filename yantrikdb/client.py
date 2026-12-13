@@ -1149,6 +1149,8 @@ class YantrikDBClient:
         domain: str | None = None,
         include_superseded: bool = False,
         as_of: float | str | None = None,
+        skip_reinforce: bool = False,
+        include_consolidated: bool = False,
     ) -> dict[str, Any]:
         # Historical recall is an embedded-only capability: the HTTP backend
         # neither filters superseded predecessors nor resolves a past instant.
@@ -1159,11 +1161,24 @@ class YantrikDBClient:
                 "include_superseded/as_of are not available over the HTTP backend; "
                 "use the embedded backend (YANTRIKDB_MODE=embedded)"
             )
+        # `skip_reinforce` is embedded-only too: the server's RecallRequest has no
+        # such field, so forwarding it would be silently ignored — and a caller
+        # that asked for a read-only recall would get a writing one. Refuse, the
+        # same way include_superseded does.
+        if skip_reinforce:
+            raise YantrikDBClientError(
+                "skip_reinforce is not available over the HTTP backend; "
+                "use the embedded backend (YANTRIKDB_MODE=embedded)"
+            )
         body: dict[str, Any] = {
             "query": query,
             "namespace": namespace or self.config.namespace,
             "top_k": int(top_k or self.config.top_k),
         }
+        # The server's RecallRequest carries this field; only send it when asked
+        # so a plain recall keeps its exact request shape.
+        if include_consolidated:
+            body["include_consolidated"] = True
         if memory_type:
             body["memory_type"] = memory_type
         if domain:
