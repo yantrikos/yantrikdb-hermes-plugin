@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
+import subprocess
 import time
 import types
 from unittest.mock import MagicMock
@@ -85,6 +86,28 @@ def test_skill_definition_is_system_authored(embedded_module):
     assert kwargs["metadata"]["source"] == "skill_define"
 
 
+#: Reads the newest row with stdlib sqlite3 in its OWN process. Opening a foreign
+#: connection while the embedded engine holds the store is the case the engine
+#: guards against (yantrikos/yantrikdb#225): a short-lived connection's close can
+#: unlink the `-shm`/`-wal` under the engine, and a tainted engine alive in the
+#: pytest process makes later tests die with a bus error — which is what the one
+#: SIGBUS-then-pass run was.
+READER = r'''
+import json, sqlite3, sys
+
+con = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+try:
+    rows = con.execute(
+        "SELECT source, certainty, metadata FROM memories ORDER BY created_at DESC LIMIT 1"
+    ).fetchall()
+except sqlite3.OperationalError:
+    rows = []
+finally:
+    con.close()
+print(json.dumps(rows))
+'''
+
+
 def test_delegation_lands_in_a_real_synthetic_database(provider_module, tmp_path):
     """End-to-end: the real embedded client writes; the DB column must say system."""
     client_mod = sys.modules[provider_module.__name__ + ".client"]
@@ -97,8 +120,10 @@ def test_delegation_lands_in_a_real_synthetic_database(provider_module, tmp_path
     cfg.extraction_enabled = False
     try:
         client = embedded_mod.EmbeddedYantrikDBClient(cfg)
-    except Exception as e:  # engine missing in a plain CI venv -> skip, not fail
-        pytest.skip(f"embedded engine not available: {e}")
+    except (ImportError, ModuleNotFoundError) as e:
+        # A plain CI venv has no engine wheel: that is a skip. Any other
+        # constructor failure is a defect and must surface as one.
+        pytest.skip(f"embedded engine not importable: {e}")
     try:
         p = provider_module.YantrikDBMemoryProvider.__new__(provider_module.YantrikDBMemoryProvider)
         p._cron_skipped = False
@@ -122,15 +147,13 @@ def test_delegation_lands_in_a_real_synthetic_database(provider_module, tmp_path
         deadline = time.time() + 30
         rows = []
         while time.time() < deadline:
-            con = sqlite3.connect(f"file:{cfg.db_path}?mode=ro", uri=True)
-            try:
-                rows = con.execute(
-                    "SELECT source, certainty, metadata FROM memories ORDER BY created_at DESC LIMIT 1"
-                ).fetchall()
-            except sqlite3.OperationalError:
-                rows = []
-            finally:
-                con.close()
+            out = subprocess.run(
+                [sys.executable, "-I", "-c", READER, cfg.db_path],
+                capture_output=True, text=True, timeout=120,
+            )
+            if out.returncode != 0:
+                pytest.fail(f"reader failed: {out.stderr.strip()[:400]}")
+            rows = json.loads(out.stdout.strip().splitlines()[-1] or "[]")
             if rows:
                 break
             time.sleep(0.05)
