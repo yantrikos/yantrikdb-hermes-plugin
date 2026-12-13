@@ -49,7 +49,7 @@ def _provider(provider_module, mock_client, monkeypatch, home: Path):
 def _tick(provider_module, p, clock: float, runs: list[str]) -> None:
     """One turn at ``clock``; the pass runs on a thread, so join it."""
 
-    def fake_run(*, reason: str) -> bool:
+    def fake_run(*, reason: str, **kwargs) -> bool:
         runs.append(reason)
         return True
 
