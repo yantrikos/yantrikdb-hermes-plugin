@@ -44,8 +44,16 @@ def _engine_installed() -> bool:
     return True
 
 
+# A skip is honest in a unit lane and dishonest in a lane that claims to test the
+# engine: `YANTRIKDB_REQUIRE_NATIVE_ENGINE=1` turns it into a collection error
+# instead of hundred silent absences (see tests/_engine_probe.py).
+try:  # pytest puts tests/ on sys.path; a direct import does not
+    from _engine_probe import engine_skipif as _engine_gate
+except ImportError:  # pragma: no cover
+    from tests._engine_probe import engine_skipif as _engine_gate
+
 pytestmark = pytest.mark.skipif(
-    not _engine_installed(), reason="real yantrikdb engine not installed"
+    _engine_gate(), reason="native yantrikdb engine wheel not installed",
 )
 
 TEXTS = ("MI1-A", "MI1-B", "MI1-C")
