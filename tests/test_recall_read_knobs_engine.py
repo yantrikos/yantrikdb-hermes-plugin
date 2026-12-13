@@ -70,7 +70,13 @@ print(json.dumps(out))
 
 PROBE = r'''
 import json, subprocess, sys, tempfile
-from yantrikdb import YantrikDB
+try:
+    from yantrikdb import YantrikDB
+except ModuleNotFoundError as e:
+    # Only a missing engine is a skip; any other import failure is a failure.
+    if e.name == "yantrikdb":
+        sys.exit(42)
+    raise
 
 DIM = 8
 VEC = [1.0] + [0.0] * (DIM - 1)
@@ -140,7 +146,7 @@ print(json.dumps(out))
 def _run_probe() -> dict:
     p = subprocess.run([sys.executable, "-I", "-c", PROBE, READER],
                        capture_output=True, text=True, timeout=600)
-    if p.returncode == NO_ENGINE or "ModuleNotFoundError" in p.stderr and "yantrikdb" in p.stderr:
+    if p.returncode == NO_ENGINE:
         pytest.skip(f"native engine not importable: {p.stderr.strip()[:200]}")
     if p.returncode != 0:
         pytest.fail(f"engine probe failed (rc={p.returncode}):\n{p.stderr.strip()[-1200:]}")
