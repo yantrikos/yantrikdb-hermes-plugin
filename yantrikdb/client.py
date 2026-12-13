@@ -854,6 +854,30 @@ def _resolve_config_path(hermes_home: Path | None) -> Path | None:
 
 
 # ---------------------------------------------------------------------------
+# Rid point-reads
+# ---------------------------------------------------------------------------
+
+# The consolidation statuses whose content `yantrikdb_get_memory` returns.
+# An allow-list, so a status this plugin has never seen fails closed. The engine
+# writes `active`, `consolidated` and `tombstoned`; a tombstoned record was
+# forgotten (by the user, or as the losing side of a resolved conflict), and
+# its text must not come back through a rid the transcript still holds.
+READABLE_STATUSES = frozenset({"active", "consolidated"})
+
+
+def unreadable_record(record: dict[str, Any], rid: str) -> dict[str, Any] | None:
+    """The content-free stand-in for a record whose status is not readable.
+
+    Returns None when the record is readable. Otherwise only the rid and the
+    status survive: no text, no metadata, nothing that was forgotten.
+    """
+    status = record.get("consolidation_status")
+    if status in READABLE_STATUSES:
+        return None
+    return {"rid": record.get("rid") or rid, "consolidation_status": status or "unknown"}
+
+
+# ---------------------------------------------------------------------------
 # Text hygiene
 # ---------------------------------------------------------------------------
 
@@ -881,7 +905,16 @@ def truncate_text(text: str, max_len: int) -> str:
 # ---------------------------------------------------------------------------
 
 class YantrikDBError(Exception):
-    """Base for all yantrikdb client errors."""
+    """Base for all yantrikdb client errors.
+
+    ``status`` carries the HTTP status when there was one. Clients must branch on this
+    attribute, never on the message text: a body that happens to contain "404" is not a
+    404, and a wrapped error may quote one.
+    """
+
+    def __init__(self, message: str = "", *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class YantrikDBAuthError(YantrikDBError):
@@ -898,6 +931,22 @@ class YantrikDBServerError(YantrikDBError):
 
 class YantrikDBTransientError(YantrikDBError):
     """Network error, timeout, 429, or 503 — retry later."""
+
+
+# The strategy names ``yantrikdb_resolve_conflict`` accepts (#131). The engine
+# itself knows only keep_a / keep_b / keep_both / merge: ``keep_winner`` and
+# ``dismiss`` are this plugin's names, which the embedded client translates.
+RESOLVE_STRATEGIES = ("keep_winner", "keep_a", "keep_b", "merge", "keep_both", "dismiss")
+
+
+def check_resolve_strategy(strategy: str) -> None:
+    """Refuse a name outside ``RESOLVE_STRATEGIES`` as a caller mistake, before
+    the engine can answer it with an untyped error that feeds the breaker."""
+    if strategy not in RESOLVE_STRATEGIES:
+        raise YantrikDBClientError(
+            f"unknown strategy {strategy!r} for yantrikdb_resolve_conflict; "
+            f"accepted: {', '.join(RESOLVE_STRATEGIES)}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1123,6 +1172,35 @@ class YantrikDBClient:
 
     def forget(self, rid: str) -> dict[str, Any]:
         return self._request("POST", "/v1/forget", {"rid": rid})
+
+    def get_memory(
+        self, rid: str, *, allowed: set[str] | None = None
+    ) -> dict[str, Any] | None:
+        # Point-read by rid is an embedded-only capability; the HTTP backend
+        # has no single-record GET route (only the /v1/records listing).
+        raise YantrikDBClientError(
+            "get_memory is not available over the HTTP backend; "
+            "use YANTRIKDB_MODE=embedded or page /v1/records instead"
+        )
+
+    def correct(
+        self,
+        rid: str,
+        reason: str,
+        *,
+        allowed: set[str] | None = None,
+        new_text: str | None = None,
+        metadata_merge: dict[str, Any] | None = None,
+        new_importance: float | None = None,
+        new_valence: float | None = None,
+    ) -> dict[str, Any]:
+        # In-place correction with a revision row is embedded-only; the HTTP
+        # backend has no /v1/correct route (forget + remember is the only write
+        # pair it exposes, and that is a different operation).
+        raise YantrikDBClientError(
+            "correct is not available over the HTTP backend; "
+            "use YANTRIKDB_MODE=embedded"
+        )
 
     def linked_records(self, rid: str, *, link_type: str | None = None,
                        direction: str = "both") -> dict[str, Any]:
@@ -1494,13 +1572,13 @@ class YantrikDBClient:
 def _parse_response(resp: Response) -> dict[str, Any]:
     status = resp.status_code
     if status in (401, 403):
-        raise YantrikDBAuthError(f"{status}: {_safe_error_text(resp)}")
+        raise YantrikDBAuthError(f"{status}: {_safe_error_text(resp)}", status=status)
     if status in (429, 503):
-        raise YantrikDBTransientError(f"{status}: {_safe_error_text(resp)}")
+        raise YantrikDBTransientError(f"{status}: {_safe_error_text(resp)}", status=status)
     if 400 <= status < 500:
-        raise YantrikDBClientError(f"{status}: {_safe_error_text(resp)}")
+        raise YantrikDBClientError(f"{status}: {_safe_error_text(resp)}", status=status)
     if status >= 500:
-        raise YantrikDBServerError(f"{status}: {_safe_error_text(resp)}")
+        raise YantrikDBServerError(f"{status}: {_safe_error_text(resp)}", status=status)
 
     if not resp.content:
         return {}
@@ -1528,6 +1606,8 @@ __all__ = [
     "DEFAULT_RETRY_TOTAL",
     "DEFAULT_TOP_K",
     "DEFAULT_URL",
+    "READABLE_STATUSES",
+    "RESOLVE_STRATEGIES",
     "YantrikDBAuthError",
     "YantrikDBClient",
     "YantrikDBClientError",
@@ -1535,5 +1615,7 @@ __all__ = [
     "YantrikDBError",
     "YantrikDBServerError",
     "YantrikDBTransientError",
+    "check_resolve_strategy",
     "truncate_text",
+    "unreadable_record",
 ]

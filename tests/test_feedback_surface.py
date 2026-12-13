@@ -63,3 +63,46 @@ def test_a_failing_label_never_breaks_the_recall(provider_module):
                                                              "reinforce": ["r1"]}))
 
     assert out["results"][0]["rid"] == "r1"
+
+
+def test_scope_fields_pass_through_from_the_hit(provider_module):
+    """A hit's memory area and lifecycle state survive the compact result.
+
+    Both are read off the hit itself — the plugin does no lookup — so the value
+    a caller sees is the value the engine sent.
+    """
+    client = MagicMock()
+    p = _provider(provider_module, client)
+    client.recall.return_value = {"results": [{
+        "rid": "r1", "text": "t", "score": 0.5,
+        "namespace": "vela:hugo",
+        "current_status": "superseded",
+        "superseded_by": "r2",
+    }]}
+
+    out = json.loads(p.handle_tool_call("yantrikdb_recall", {"query": "q"}))
+
+    hit = out["results"][0]
+    assert hit["namespace"] == "vela:hugo"
+    assert hit["current_status"] == "superseded"
+    assert hit["superseded_by"] == "r2"
+
+
+def test_absent_scope_fields_are_none_not_a_default(provider_module):
+    """A hit without the fields reports None rather than a fabricated "active".
+
+    The plugin cannot know a backend's state when the backend did not send one;
+    an invented default would make an unknown state look like a known one.
+    """
+    client = MagicMock()
+    p = _provider(provider_module, client)
+    client.recall.return_value = {"results": [{
+        "rid": "r1", "text": "t", "score": 0.5,
+    }]}
+
+    out = json.loads(p.handle_tool_call("yantrikdb_recall", {"query": "q"}))
+
+    hit = out["results"][0]
+    assert hit["namespace"] is None
+    assert hit["current_status"] is None
+    assert hit["superseded_by"] is None
