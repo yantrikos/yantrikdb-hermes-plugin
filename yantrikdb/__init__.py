@@ -399,7 +399,9 @@ RECALL_SCHEMA = {
                     "values are rejected, never silently treated as now. "
                     "Bitemporal recall: what the store believed at that "
                     "moment (later supersedes do not suppress, corrections "
-                    "roll back)."
+                    "roll back). Not combinable with include_superseded or "
+                    "expand_entities: historical recall takes neither, so "
+                    "the combination is refused rather than ignored."
                 ),
             },
         },
