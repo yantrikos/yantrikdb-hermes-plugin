@@ -2289,6 +2289,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # resurrect a slot (its publication check fails in _publish_prefetch).
         with self._prefetch_lock:
             self._session_generation += 1
+            # The maintenance cadence is per session. Without this reset the new
+            # session inherits the claimed turn of the one we left, sees
+            # `turn - claimed_turn < cadence` and skips maintenance for its whole
+            # lifetime — which is why `initialize()` resets the same marker.
+            self._last_maintenance_turn = 0
             self._prefetch_generation += 1
             self._prefetch_pending = None
             self._prefetch_active_session = ""
@@ -2942,7 +2947,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 except AttributeError as e:
                     # Raised from inside a method that exists: a defect in that path,
                     # not a missing capability.
-                    note("failed", "attribute-error")
+                    # An AttributeError inside a backend says the request may or may
+                    # not have been submitted; only the round trip could tell. "failed"
+                    # would claim a rejection the code cannot establish.
+                    note("unknown", "attribute-error")
                     logger.debug("YantrikDB record_turn raised AttributeError internally: %s", e)
                     return
                 except YantrikDBAuthError as e:
@@ -3533,11 +3541,21 @@ class YantrikDBMemoryProvider(MemoryProvider):
             # wait for the lock. Re-check under the lock, then refuse.
             self._maintenance_lock.release()
             return tool_error("maintenance is stopping")
+        # This is a real maintenance pass: report it like the periodic cadence does,
+        # otherwise a user-triggered think leaves the state at whatever the last
+        # background pass said ("a skip is a decision, not silence").
+        self._maintenance_state = "running"
+        self._maintenance_skip_reason = ""
         try:
             resp = self._require_client().think(
                 run_pattern_mining=bool(args.get("run_pattern_mining", False)),
                 consolidation_limit=args.get("consolidation_limit"),
             )
+        except BaseException:
+            self._maintenance_state = "failed"
+            raise
+        else:
+            self._maintenance_state = "completed"
         finally:
             self._maintenance_lock.release()
         self._record_success()
@@ -3879,11 +3897,18 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     result["consolidate_error"] = "another maintenance pass is running"
                     result["consolidated"] = 0
                 else:
+                    # Report the pass in the same state machine the cadence uses;
+                    # otherwise a consolidate leaves whatever the last background
+                    # pass said.
+                    self._maintenance_state = "running"
+                    self._maintenance_skip_reason = ""
                     try:
                         think = client.think(run_pattern_mining=False)
                         result["consolidated"] = think.get("consolidation_count", 0)
                         result["conflicts_found"] = think.get("conflicts_found", 0)
+                        self._maintenance_state = "completed"
                     except YantrikDBError as e:
+                        self._maintenance_state = "failed"
                         result["consolidate_error"] = str(e)
                     finally:
                         self._maintenance_lock.release()
@@ -5194,6 +5219,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
         if self._breaker_open() or self._maintenance_shutdown:
             return False
         if not self._maintenance_lock.acquire(blocking=False):
+            # Another pass holds the lock: that is serialization working, not a
+            # failure. Recorded as a skip so the cadence does not warn about it.
+            self._maintenance_state = "skipped"
+            self._maintenance_skip_reason = "another pass is running"
             logger.debug("YantrikDB maintenance skipped (%s): another pass is running", reason)
             return False
         try:
@@ -5242,8 +5271,6 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return ok
         finally:
             self._maintenance_lock.release()
-
-        return True
 
     def _auto_gap_tasks(self) -> None:
         """Convert recurring knowledge gaps into durable tasks (v0.8).
@@ -5565,46 +5592,55 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._maintenance_state = "running"
 
         def _run() -> None:
+            ok = False
             try:
-                # _run_maintenance already runs auto-ack + gap-tasks when
-                # configured; calling them again here drained triggers and
-                # scanned gaps twice per cadence — wasted round-trips today,
-                # a double-write the moment either helper gains a
-                # non-idempotent step (2026-08-15 downstream audit).
-                ok = self._run_maintenance(reason="periodic")
-            except YantrikDBError as e:
-                logger.warning("YantrikDB periodic maintenance failed: %s", e)
-                ok = False
-            if ok:
-                self._maintenance_state = "completed"
-                return
-            self._maintenance_state = "failed"
-            # The slot was claimed before the pass started, so a failed pass
-            # would otherwise look like a completed one to the next turn. Give
-            # the turn slot back; the wall-clock floor keeps retries throttled.
-            #
-            # Only if no new session has started since the claim. A pass can
-            # outlive its session: `initialize()` resets the marker to 0 for the
-            # new session, and writing `prev_turn` back afterwards would hand
-            # that session a stale cadence position — the exact symptom #134
-            # fixed. The generation is the whole guard: `initialize()` is the
-            # only writer besides the claim and always bumps it, and no second
-            # claim can happen while this pass's thread is alive. A turn-number
-            # comparison would add nothing, and could not tell sessions apart
-            # once the new one reaches the same number.
-            if getattr(self, "_session_generation", 0) == claimed_generation:
-                self._last_maintenance_turn = prev_turn
-                logger.warning(
-                    "YantrikDB periodic maintenance did not complete — turn slot released, "
-                    "next attempt bound by the %ss minimum interval",
-                    cfg.maintenance_min_interval_seconds,
-                )
-            else:
-                logger.debug(
-                    "YantrikDB periodic maintenance did not complete — marker belongs to a "
-                    "newer session; left at %s (claimed %s in generation %s)",
-                    self._last_maintenance_turn, claimed_turn, claimed_generation,
-                )
+                try:
+                    # _run_maintenance already runs auto-ack + gap-tasks when
+                    # configured; calling them again here drained triggers and
+                    # scanned gaps twice per cadence — wasted round-trips today,
+                    # a double-write the moment either helper gains a
+                    # non-idempotent step (2026-08-15 downstream audit).
+                    ok = self._run_maintenance(reason="periodic")
+                except YantrikDBError as e:
+                    logger.warning("YantrikDB periodic maintenance failed: %s", e)
+                except BaseException:  # noqa: BLE001 - the state must settle either way
+                    # Anything else (a TypeError from a changed engine signature, a
+                    # KeyError in a helper) used to kill the thread with the state
+                    # still "running" and the cadence slot unrestored, so the next
+                    # turns reported a pass that never ended.
+                    logger.exception("YantrikDB periodic maintenance raised")
+            finally:
+                # Settles in every case, including an abort: a state stuck at
+                # "running" is indistinguishable from a pass that never ends.
+                if ok:
+                    self._maintenance_state = "completed"
+                elif self._maintenance_state == "skipped":
+                    # Another pass held the lock; that is serialization working,
+                    # not a failure. Do not turn it into a warning.
+                    pass
+                else:
+                    self._maintenance_state = "failed"
+                    # The slot was claimed before the pass started, so a failed
+                    # pass would otherwise look like a completed one to the next
+                    # turn. Give it back, but only if no new session started
+                    # since the claim: `initialize()` and `on_session_switch()`
+                    # both reset the marker for the new session, and writing
+                    # `prev_turn` back afterwards would hand that session a
+                    # stale cadence position — the symptom #134 fixed.
+                    if getattr(self, "_session_generation", 0) == claimed_generation:
+                        self._last_maintenance_turn = prev_turn
+                        logger.warning(
+                            "YantrikDB periodic maintenance did not complete — turn slot "
+                            "released, next attempt bound by the %ss minimum interval",
+                            cfg.maintenance_min_interval_seconds,
+                        )
+                    else:
+                        logger.debug(
+                            "YantrikDB periodic maintenance did not complete — marker "
+                            "belongs to a newer session; left at %s (claimed %s in "
+                            "generation %s)",
+                            self._last_maintenance_turn, claimed_turn, claimed_generation,
+                        )
 
         self._maintenance_thread = threading.Thread(
             target=_run, daemon=True, name="yantrikdb-maintenance",
