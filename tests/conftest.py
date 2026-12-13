@@ -8,8 +8,8 @@ a package, mirroring how Hermes' plugins_memory/__init__.py does it.
 from __future__ import annotations
 
 import importlib.util
-import os
 import json
+import os
 import sys
 import types
 from abc import ABC, abstractmethod
