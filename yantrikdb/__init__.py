@@ -352,7 +352,10 @@ RECALL_SCHEMA = {
                     "query (engine/learning.rs), and a label only binds to a "
                     "record that has a recent impression, so this fills the half "
                     "that positives alone cannot. Pass the rids you looked at "
-                    "and discarded."
+                    "and discarded. Softer sibling: `yantrikdb_reject_recalled` "
+                    "writes a `rejected_refine` label at half the weight, for a "
+                    "memory that keeps surfacing wrongly — use that one when the "
+                    "memory itself is the problem, not this recall's result."
                 ),
             },
             "include_superseded": {
@@ -1140,7 +1143,12 @@ REJECT_RECALLED_SCHEMA = {
         "answered. Not a deletion — nothing is forgotten; the engine records the "
         "irrelevance as a label, and that label is what the learning loop counts. "
         "Use it when a recall surfaces something wrong, especially when the same "
-        "wrong memory keeps coming back."
+        "wrong memory keeps coming back. The sibling signal is `demote=[rids]` on "
+        "`yantrikdb_recall`: it writes an `explicit` negative at full weight for a "
+        "result you looked at and discarded in that same recall, while this tool "
+        "writes `rejected_refine` at half weight. Pick `demote` when the result was "
+        "not useful for the query, this tool when it is wrong often enough that the "
+        "memory itself needs correcting."
     ),
     "parameters": {
         "type": "object",
