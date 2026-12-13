@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/yantrikdb-hermes-plugin)](https://pypi.org/project/yantrikdb-hermes-plugin/)
 [![Downloads](https://img.shields.io/pypi/dm/yantrikdb-hermes-plugin)](https://pypi.org/project/yantrikdb-hermes-plugin/)
-[![YantrikDB engine](https://img.shields.io/badge/yantrikdb%20engine-%E2%89%A50.12.1,%3C0.28.0-orange)](https://github.com/yantrikos/yantrikdb)
+[![YantrikDB engine](https://img.shields.io/badge/yantrikdb%20engine-%E2%89%A50.12.1,%3C0.29.0-orange)](https://github.com/yantrikos/yantrikdb)
 [![Hermes Agent](https://img.shields.io/badge/hermes--agent-plugin-8a2be2)](https://github.com/NousResearch/hermes-agent)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/mypy-checked-2a6db2)](https://mypy-lang.org/)
@@ -20,7 +20,7 @@ This repository **is** the canonical distribution. Per Hermes maintainer guidanc
 ## Quick install
 
 ```bash
-pip install yantrikdb-hermes-plugin   # ~23 MB download, no torch; same Python env as Hermes
+pip install yantrikdb-hermes-plugin   # ~53 MB download, no torch (model2vec is a hard dep since v0.28.0); same Python env as Hermes
 yantrikdb-hermes install              # registers the plugin with Hermes
 hermes memory setup                   # → select "yantrikdb"
 ```
@@ -369,7 +369,7 @@ The differentiator versus other Hermes memory plugins is not the vector store �
 | Why did a memory rank? | ¯\\_(ツ)_/¯ | every `recall()` result carries a `why_retrieved` reason list |
 | Cross-entity recall | semantic-only | graph edges from `relate()` boost related memories |
 
-Thirteen tools exposed to the agent by default: `yantrikdb_remember`, `_recall`, `_links`, `_forget`, `_think`, `_conflicts`, `_resolve_conflict`, `_relate`, `_stats`, plus the trigger-lifecycle consumers `_pending_triggers`, `_acknowledge_trigger`, `_dismiss_trigger`, `_act_on_trigger` (v0.4.13+). Three additional **opt-in** skill tools (v0.3.0+): `_skill_search`, `_skill_define`, `_skill_outcome` — see [Skills](#skills-opt-in-v030) below.
+Nine tools exposed to the agent by default — the `core` profile (see [Context cost](#context-cost) below for the full accounting): `yantrikdb_remember`, `_recall`, `_forget`, `_reject_recalled`, `_links`, `_relate`, `_conflicts`, `_resolve_conflict`, `_tasks`. Nothing else loses functionality by staying out of `core`: `_think` runs automatically at session end, conflicts/hygiene surface in the system prompt regardless of profile, and `_stats`, `_get_memory`, `_correct`, and the trigger-lifecycle tools (`_pending_triggers`, `_acknowledge_trigger`, `_dismiss_trigger`, `_act_on_trigger`, v0.4.13+) are one `YANTRIKDB_TOOL_PROFILE=full` away. Three additional **opt-in** skill tools (v0.3.0+): `_skill_search`, `_skill_define`, `_skill_outcome` — see [Skills](#skills-opt-in-v030) below.
 
 ### Tool response envelope (v0.4.16+)
 
@@ -544,7 +544,7 @@ DeepSeek wasn't told the reason codes existed; it parsed them from the tool resp
 | `recall_text` p99 | 67.2 ms | 13.24 ms |
 | Cold start | n/a | 77 ms (one-time) |
 | Required infrastructure | yantrikdb-server + token | none |
-| `pip install` footprint | wheel + requests | wheel + yantrikdb + requests (~23 MB download, no torch); grows to ~53 MB once `model2vec` lands as a hard dependency in the next release (merged to `main`, unreleased — #92) |
+| `pip install` footprint | wheel + requests | wheel + yantrikdb + requests + `model2vec` (~53 MB download, no torch) — `model2vec` became a hard dependency in v0.28.0 (#92) |
 
 Even embedded p99 tail latency is faster than HTTP p50 — bad-case embedded beats typical-case HTTP. Long-running soak validation is in progress upstream ([yantrikos/yantrikdb saga task #2](https://github.com/yantrikos/yantrikdb)); these numbers are 100-iteration micro-benchmarks, not 24-hour production traces.
 
@@ -585,7 +585,7 @@ YANTRIKDB_INTEGRATION_TOKEN=ydb_... \
 
 ## Status
 
-**v0.33.0** (current, 2026-12-08) — admits engine 0.27.x; no plugin code changes. v0.32.0 (2026-12-08) — `yantrikdb_get_memory` and `yantrikdb_correct` (read and correct a memory by rid); every `yantrikdb_resolve_conflict` strategy works; automatic recall hides unconfirmed extracted candidates; `as_of` reaches every namespace recall reads; periodic maintenance runs again in later sessions; the recall-feedback sidecar is atomic. v0.31.0 (2026-12-02) — admits engine 0.26.x; no plugin code changes. v0.30.0 (2026-11-29) — admits engine 0.25.x. v0.29.0 (2026-11-28) — admits engine 0.24.x; recall labels reach the engine's learning loop (`yantrikdb_reject_recalled`, `reinforce`); every new write carries a provenance claim; an empty agent scope over a populated store is named instead of looking healthy; `YANTRIKDB_EMBEDDER_FILE` loads a custom embedder class from a file path; `relate(namespace=...)` now raises instead of silently dropping the namespace. v0.28.0 (2026-11-03) — correction chains (`supersedes_rid`), historical recall (`include_superseded`, `as_of`) and the `yantrikdb_links` tool; `model2vec` is now a manifest hard dependency (fixes #92); the `sentence-transformers` extra no longer breaks Hermes' resolve on android/emscripten. v0.27.1 (2026-10-05) — embedder `ImportError`s now name `sys.executable`/`sys.path`; the v0.27.0 multiplexed gateway reads each profile's `YANTRIKDB_*` settings from that profile's own `.env` instead of the launch profile's environment; v0.26.0 fixed `think()` (consolidation, conflict scan) failing on every call on the embedded backend with engine 0.15.3 and later. Engine range `>=0.12.1,<0.28.0` (excluding 0.15.0–0.15.2). 500+ tests, CI on Python 3.11–3.14. **Standalone-by-design** per Hermes maintainer guidance — Hermes is not accepting new memory providers upstream; standalone plugins installed via `pip` are the recommended pattern. PR [#9989](https://github.com/NousResearch/hermes-agent/pull/9989) closed 2026-05-13 with that resolution.
+**v0.34.0** (current, 2026-12-11) — admits engine 0.28.x; no plugin code changes. v0.33.0 (2026-12-08) — admits engine 0.27.x. v0.32.0 (2026-12-08) — `yantrikdb_get_memory` and `yantrikdb_correct` (read and correct a memory by rid); every `yantrikdb_resolve_conflict` strategy works; automatic recall hides unconfirmed extracted candidates; `as_of` reaches every namespace recall reads; periodic maintenance runs again in later sessions; the recall-feedback sidecar is atomic. v0.31.0 (2026-12-02) — admits engine 0.26.x; no plugin code changes. v0.30.0 (2026-11-29) — admits engine 0.25.x. v0.29.0 (2026-11-28) — admits engine 0.24.x; recall labels reach the engine's learning loop (`yantrikdb_reject_recalled`, `reinforce`); every new write carries a provenance claim; an empty agent scope over a populated store is named instead of looking healthy; `YANTRIKDB_EMBEDDER_FILE` loads a custom embedder class from a file path; `relate(namespace=...)` now raises instead of silently dropping the namespace. v0.28.0 (2026-11-03) — correction chains (`supersedes_rid`), historical recall (`include_superseded`, `as_of`) and the `yantrikdb_links` tool; `model2vec` is now a manifest hard dependency (fixes #92); the `sentence-transformers` extra no longer breaks Hermes' resolve on android/emscripten. v0.27.1 (2026-10-05) — embedder `ImportError`s now name `sys.executable`/`sys.path`; the v0.27.0 multiplexed gateway reads each profile's `YANTRIKDB_*` settings from that profile's own `.env` instead of the launch profile's environment; v0.26.0 fixed `think()` (consolidation, conflict scan) failing on every call on the embedded backend with engine 0.15.3 and later. Engine range `>=0.12.1,<0.29.0` (excluding 0.15.0–0.15.2). 500+ tests, CI on Python 3.11–3.14. **Standalone-by-design** per Hermes maintainer guidance — Hermes is not accepting new memory providers upstream; standalone plugins installed via `pip` are the recommended pattern. PR [#9989](https://github.com/NousResearch/hermes-agent/pull/9989) closed 2026-05-13 with that resolution.
 
 ### Release cadence
 
@@ -613,8 +613,9 @@ YANTRIKDB_INTEGRATION_TOKEN=ydb_... \
 | v0.31.0 | 2026-12-02 | Engine 0.26.x |
 | v0.32.0 | 2026-12-08 | `get_memory`/`correct` tools, conflict strategies, recall and maintenance fixes |
 | v0.33.0 | 2026-12-08 | Engine 0.27.x |
+| v0.34.0 | 2026-12-11 | Engine 0.28.x |
 
-65 tagged releases in total; every one is in the [CHANGELOG](yantrikdb/CHANGELOG.md) (v0.27.2 was never tagged separately; it ships inside v0.28.0).
+66 tagged releases in total; every one is in the [CHANGELOG](yantrikdb/CHANGELOG.md) (v0.27.2 was never tagged separately; it ships inside v0.28.0).
 
 ### Durability signals
 
