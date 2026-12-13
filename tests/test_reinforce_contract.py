@@ -11,7 +11,9 @@ Measured on a production store: 58,432 recall impressions, 63 ranking labels,
 "0 preference-bearing episodes < 50 required".
 
 A description that calls the argument "ignored" discourages the one action that
-feeds the loop. This test pins the text to the behaviour so it cannot drift back.
+feeds the loop explicit labels. (The engine also counts implicit `caller_used` and
+`rejected_refine` labels, but explicit ones carry full weight and lower the
+learning gate from 50 episodes to 20.) This test pins the text to the behaviour so it cannot drift back.
 """
 from __future__ import annotations
 
