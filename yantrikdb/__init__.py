@@ -38,6 +38,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -320,14 +321,19 @@ RECALL_SCHEMA = {
                     "at-or-after this point. Accepts ISO timestamps "
                     "(2026-05-29T00:00:00Z, 2026-05-29) or relative shorthand "
                     "(today, yesterday, last week, 7d, 24h). Combine with "
-                    "`until` for a window."
+                    "`until` for a window. Embedded applies it before top-k; "
+                    "with `as_of` or on the HTTP backend it is applied after "
+                    "recall and can return fewer than `top_k`."
                 ),
             },
             "until": {
                 "type": "string",
                 "description": (
                     "v0.5+: time-aware filter — only return memories created "
-                    "before this point. Same formats as `since`."
+                    "before this point. Same formats as `since`. Embedded "
+                    "applies it before top-k; with `as_of` or on the HTTP "
+                    "backend it is applied after recall and can return fewer "
+                    "than `top_k`."
                 ),
             },
             "include_candidates": {
@@ -2454,6 +2460,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
         include_superseded: bool = False,
         as_of: float | None = None,
         expand_entities: bool = False,
+        time_window: tuple[float, float] | None = None,
     ) -> list[dict[str, Any]]:
         client = self._require_client()
         extra: dict[str, Any] = {}
@@ -2463,6 +2470,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
             extra["expand_entities"] = True
         if as_of is not None:
             extra["as_of"] = as_of
+        if time_window is not None and getattr(client, "supports_time_window", False):
+            extra["time_window"] = time_window
         scoped = client.recall(
             query,
             namespace=self._namespace,
@@ -3374,6 +3383,23 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 "as_of and include_superseded are not supported together: "
                 "the historical recall takes no such switch",
             )
+        since_ts = _parse_time_filter(args.get("since"))
+        until_ts = _parse_time_filter(args.get("until"))
+        # as_of is the belief axis, since/until the creation axis: the combination
+        # is a meaningful historical query. `recall_as_of` takes no time_window, so
+        # it keeps the post-filter (like HTTP) instead of being refused.
+        native_time = bool(getattr(self._require_client(), "supports_time_window", False))
+        native_window = native_time and parsed_as_of is None
+        time_window = None
+        if native_window and (since_ts is not None or until_ts is not None):
+            start = since_ts if since_ts is not None else 0.0
+            # The engine's window is inclusive on both ends; `until` is exclusive.
+            end = (
+                math.nextafter(until_ts, -math.inf)
+                if until_ts is not None
+                else float("inf")
+            )
+            time_window = (start, end)
         results = self._recall_with_base_fallback(
             query,
             top_k=min(engine_top_k, 50),
@@ -3381,18 +3407,15 @@ class YantrikDBMemoryProvider(MemoryProvider):
             include_superseded=bool(args.get("include_superseded")),
             as_of=parsed_as_of,
             expand_entities=bool(args.get("expand_entities", False)),
+            time_window=time_window,
         )
         if not include_candidates:
             results = [
                 r for r in results
                 if (r.get("metadata") or {}).get("source") != "extracted"
             ]
-        # v0.5 Wave D2 — time-aware since/until filter applied client-side.
-        # Engine-side filter would be more efficient; this is the no-deps
-        # MVP using the created_at field already returned per result.
-        since_ts = _parse_time_filter(args.get("since"))
-        until_ts = _parse_time_filter(args.get("until"))
-        if since_ts is not None or until_ts is not None:
+        # as_of and HTTP keep the post-filter; the native embedded window was not sent.
+        if not native_window and (since_ts is not None or until_ts is not None):
             kept = []
             for r in results:
                 ts = r.get("created_at")
