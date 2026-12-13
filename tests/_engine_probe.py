@@ -20,8 +20,21 @@ from functools import lru_cache
 @lru_cache(maxsize=1)
 def engine_available() -> bool:
     try:
+        # `-E -P`, NOT `-I`: `-I` implies `-s`, which sets
+        # `site.ENABLE_USER_SITE = False` and drops user site-packages from
+        # sys.path entirely. On a host whose engine wheel lives in user site
+        # (e.g. `%APPDATA%\Python\Python313\site-packages` on Windows), the
+        # probe then reports "no engine" for an environment where
+        # `import yantrikdb._yantrikdb_rust` works everywhere else -- and 29
+        # real-engine tests silently became skips.
+        #
+        # What the probe actually needs is only two things: no cwd on sys.path
+        # (the plugin tree shares the engine's top-level name) and no inherited
+        # PYTHONPATH (the test harness puts the plugin on it). `-P` strips the
+        # first, `-E` the second; site processing -- system and user -- is left
+        # alone by both.
         p = subprocess.run(
-            [sys.executable, "-I", "-c", "import yantrikdb._yantrikdb_rust"],
+            [sys.executable, "-E", "-P", "-c", "import yantrikdb._yantrikdb_rust"],
             capture_output=True, timeout=60,
         )
     except (OSError, subprocess.SubprocessError):
