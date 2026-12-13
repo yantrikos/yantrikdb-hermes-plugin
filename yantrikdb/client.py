@@ -1151,6 +1151,7 @@ class YantrikDBClient:
         as_of: float | str | None = None,
         skip_reinforce: bool = False,
         include_consolidated: bool = False,
+        expand_entities: bool = False,
     ) -> dict[str, Any]:
         # Historical recall is an embedded-only capability: the HTTP backend
         # neither filters superseded predecessors nor resolves a past instant.
@@ -1179,6 +1180,14 @@ class YantrikDBClient:
         # so a plain recall keeps its exact request shape.
         if include_consolidated:
             body["include_consolidated"] = True
+        # The HTTP gateway defaults `expand_entities` to true (RFC 009), while
+        # the embedded binding defaults it to false. Sending only `true` means
+        # the flag can enable expansion over HTTP but cannot disable it; sending
+        # `false` by default would change existing HTTP recall behavior. That is
+        # a maintainer decision, so this client keeps the current contract and
+        # the tool description names the per-backend default.
+        if expand_entities:
+            body["expand_entities"] = True
         if memory_type:
             body["memory_type"] = memory_type
         if domain:
