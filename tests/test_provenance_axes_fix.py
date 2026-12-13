@@ -14,6 +14,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
+try:
+    from _engine_probe import engine_available
+except ImportError:  # pragma: no cover
+    from tests._engine_probe import engine_available
+
 
 @pytest.fixture
 def embedded_module(plugin):
@@ -107,6 +112,9 @@ print(json.dumps(rows))
 '''
 
 
+@pytest.mark.skipif(
+    not engine_available(), reason="native yantrikdb engine wheel not installed"
+)
 def test_delegation_lands_in_a_real_synthetic_database(provider_module, tmp_path):
     """End-to-end: the real embedded client writes; the DB column must say system."""
     client_mod = sys.modules[provider_module.__name__ + ".client"]
@@ -117,12 +125,7 @@ def test_delegation_lands_in_a_real_synthetic_database(provider_module, tmp_path
     cfg.db_path = str(tmp_path / "prov.yantrik")
     cfg.namespace = "prov"
     cfg.extraction_enabled = False
-    try:
-        client = embedded_mod.EmbeddedYantrikDBClient(cfg)
-    except (ImportError, ModuleNotFoundError) as e:
-        # A plain CI venv has no engine wheel: that is a skip. Any other
-        # constructor failure is a defect and must surface as one.
-        pytest.skip(f"embedded engine not importable: {e}")
+    client = embedded_mod.EmbeddedYantrikDBClient(cfg)
     try:
         p = provider_module.YantrikDBMemoryProvider.__new__(provider_module.YantrikDBMemoryProvider)
         p._cron_skipped = False
