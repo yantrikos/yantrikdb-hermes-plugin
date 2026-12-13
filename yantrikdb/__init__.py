@@ -372,6 +372,16 @@ RECALL_SCHEMA = {
                     "memory itself is the problem, not this recall's result."
                 ),
             },
+            "expand_entities": {
+                "type": "boolean",
+                "description": (
+                    "Opt-in: follow entity-graph edges (2-hop BFS) to add "
+                    "related records. Default false on embedded; the HTTP "
+                    "gateway currently defaults true (RFC 009), so over HTTP "
+                    "this flag can enable but not disable expansion. Can add "
+                    "hub-noise records; refused with as_of."
+                ),
+            },
             "include_superseded": {
                 "type": "boolean",
                 "description": (
@@ -2441,11 +2451,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
         domain: str | None = None,
         include_superseded: bool = False,
         as_of: float | None = None,
+        expand_entities: bool = False,
     ) -> list[dict[str, Any]]:
         client = self._require_client()
         extra: dict[str, Any] = {}
         if include_superseded:
             extra["include_superseded"] = True
+        if expand_entities:
+            extra["expand_entities"] = True
         if as_of is not None:
             extra["as_of"] = as_of
         scoped = client.recall(
@@ -3349,12 +3362,23 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 )
         else:
             parsed_as_of = None
+        if parsed_as_of is not None and bool(args.get("expand_entities", False)):
+            return tool_error(
+                "as_of and expand_entities are not supported together: "
+                "historical recall does not expand the entity graph",
+            )
+        if parsed_as_of is not None and bool(args.get("include_superseded")):
+            return tool_error(
+                "as_of and include_superseded are not supported together: "
+                "the historical recall takes no such switch",
+            )
         results = self._recall_with_base_fallback(
             query,
             top_k=min(engine_top_k, 50),
             domain=args.get("domain"),
             include_superseded=bool(args.get("include_superseded")),
             as_of=parsed_as_of,
+            expand_entities=bool(args.get("expand_entities", False)),
         )
         if not include_candidates:
             results = [
