@@ -966,6 +966,8 @@ class YantrikDBClient:
       failing calls in the Hermes log stream.
     """
 
+    supports_time_window = False
+
     def __init__(self, config: YantrikDBConfig, session: Session | None = None):
         self.config = config
         self._session = session if session is not None else self._build_session(config)

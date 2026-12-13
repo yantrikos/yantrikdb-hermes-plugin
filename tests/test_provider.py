@@ -2606,6 +2606,7 @@ class TestWaveDTimeAwareRecall:
 
     def test_since_yesterday_filters_older(self, provider, mock_client):
         import time
+        mock_client.supports_time_window = False
         now = time.time()
         mock_client.recall.return_value = {
             "results": [
@@ -2623,6 +2624,7 @@ class TestWaveDTimeAwareRecall:
         assert "r-old" not in rids
 
     def test_until_iso_filters_newer(self, provider, mock_client):
+        mock_client.supports_time_window = False
         mock_client.recall.return_value = {
             "results": [
                 {"rid": "r-old", "text": "ancient", "score": 0.9,
@@ -2640,6 +2642,7 @@ class TestWaveDTimeAwareRecall:
 
     def test_duration_shorthand_7d(self, provider, mock_client):
         import time
+        mock_client.supports_time_window = False
         now = time.time()
         mock_client.recall.return_value = {
             "results": [

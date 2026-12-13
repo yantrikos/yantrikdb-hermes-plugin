@@ -414,6 +414,8 @@ class EmbeddedYantrikDBClient:
     ``handle_tool_call`` works against either backend without branching.
     """
 
+    supports_time_window = True
+
     def __init__(self, config: YantrikDBConfig) -> None:
         self.config = config
 
@@ -805,6 +807,7 @@ class EmbeddedYantrikDBClient:
         skip_reinforce: bool = False,
         include_consolidated: bool = False,
         expand_entities: bool = False,
+        time_window: tuple[float, float] | None = None,
     ) -> dict[str, Any]:
         # Two read knobs the engine has had for a long time and the client never
         # exposed:
@@ -819,12 +822,13 @@ class EmbeddedYantrikDBClient:
         # silently returning a result that ignores what was asked for — the same
         # discipline the superseded/as_of pair already follows.
         if as_of is not None and (
-            include_superseded or skip_reinforce or include_consolidated or expand_entities
+            include_superseded or skip_reinforce or include_consolidated
+            or expand_entities or time_window is not None
         ):
             raise YantrikDBClientError(
                 "include_superseded/skip_reinforce/include_consolidated/"
-                "expand_entities are not available with as_of: the engine's "
-                "historical recall takes none of them"
+                "expand_entities/time_window are not available with as_of: the "
+                "engine's historical recall takes none of them"
             )
         # Only forward what was asked for. Passing `skip_reinforce=False` to an
         # engine that predates the keyword would be a TypeError, and the client
@@ -855,6 +859,7 @@ class EmbeddedYantrikDBClient:
                     domain=domain,
                     memory_type=memory_type,
                     include_superseded=bool(include_superseded),
+                    time_window=time_window,
                     **extra,
                 )
         except Exception as e:
