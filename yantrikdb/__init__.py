@@ -5231,6 +5231,15 @@ class YantrikDBMemoryProvider(MemoryProvider):
         another pass may already have overwritten it.
         """
         def settle(result: str) -> None:
+            # A caller that merely skipped must not overwrite the state of a
+            # pass that is actually running. The shared state is observability:
+            # "skipped" belongs to this caller, "running" to the lock holder.
+            # The caller-owned outcome list still records the skip, so the
+            # periodic thread's decision is unaffected.
+            if result == "skipped" and self._maintenance_state == "running":
+                if outcome is not None:
+                    outcome.append("skipped")
+                return
             self._maintenance_state = result
             if outcome is not None:
                 outcome.append(result)

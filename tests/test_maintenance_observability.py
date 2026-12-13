@@ -106,6 +106,22 @@ def test_completed_pass_is_recorded(provider_module, mock_client, monkeypatch, t
     assert p._last_maintenance_turn == CADENCE
 
 
+def test_skipped_caller_does_not_mask_a_running_pass(provider_module, mock_client, monkeypatch, tmp_path):
+    """A lock-busy caller reports its own skip, but not as the running state."""
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    p._maintenance_state = "running"
+    p._maintenance_lock.acquire()
+    try:
+        outcome: list[str] = []
+        ok = p._run_maintenance(reason="probe", outcome=outcome)
+        assert ok is False
+        assert outcome == ["skipped"]
+        assert p._maintenance_state == "running", \
+            "a skipped caller overwrote the state of the pass that holds the lock"
+    finally:
+        p._maintenance_lock.release()
+
+
 def test_failed_pass_releases_the_turn_slot(provider_module, mock_client, monkeypatch, tmp_path):
     """The slot is claimed before the pass starts; a failure must give it back."""
     p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
