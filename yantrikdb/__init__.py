@@ -5230,7 +5230,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
         local list and decides from it, instead of reading ``_maintenance_state`` after
         another pass may already have overwritten it.
         """
-        def settle(result: str) -> None:
+        def settle(result: str, skip_reason: str = "") -> None:
             # A caller that merely skipped must not overwrite the state of a
             # pass that is actually running. The shared state is observability:
             # "skipped" belongs to this caller, "running" to the lock holder.
@@ -5240,21 +5240,28 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 if outcome is not None:
                     outcome.append("skipped")
                 return
+            # A skip that does become the shown state names its gate, in the same
+            # vocabulary as _maintenance_skip(), so stats never pair "skipped"
+            # with a stale or empty reason.
+            if result == "skipped":
+                self._maintenance_skip_reason = skip_reason
             self._maintenance_state = result
             if outcome is not None:
                 outcome.append(result)
 
         if self._client is None or self._config is None:
-            settle("skipped")
+            settle("skipped", "no_client")
             return False
-        if self._breaker_open() or self._maintenance_shutdown:
-            settle("skipped")
+        if self._breaker_open():
+            settle("skipped", "breaker_open")
+            return False
+        if self._maintenance_shutdown:
+            settle("skipped", "stopping")
             return False
         if not self._maintenance_lock.acquire(blocking=False):
             # Another pass holds the lock: that is serialization working, not a
             # failure. Recorded as a skip so the cadence does not warn about it.
-            self._maintenance_skip_reason = "another pass is running"
-            settle("skipped")
+            settle("skipped", "pass_running")
             logger.debug("YantrikDB maintenance skipped (%s): another pass is running", reason)
             return False
         try:
