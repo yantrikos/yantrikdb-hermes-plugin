@@ -202,6 +202,10 @@ _BREAKER_THRESHOLD = 5
 _BREAKER_COOLDOWN = 120.0
 
 _PREFETCH_JOIN_SECS = 3.0
+# Namespace scope diagnostics: a three-state lifecycle instead of a one-shot bool.
+_SCOPE_TTL_SECONDS = 600.0
+_SCOPE_RETRY_BACKOFF_TURNS = 3
+_SCOPE_MIN_RECHECK_SECONDS = 30.0
 # Bounded wait for the sidecar's OS lock. A timeout skips the write; it never
 # falls back to an unprotected read-modify-write.
 _RECALL_FEEDBACK_LOCK_TIMEOUT = 5.0
@@ -1623,7 +1627,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # count still says "ok". Rendered into the prompt block, not raised —
         # an empty scope is not a failure, but it must not look like a memory.
         self._namespace_hint: str | None = None
-        self._scope_checked = False
+        # Three-state lifecycle: "unknown" (never checked / not checkable),
+        # "clean" (checked, no hint needed), "hinted" (checked, hint set).
+        # A bool could not express "could not check" and therefore latched.
+        self._scope_state: str = "unknown"
+        self._scope_checked_at: float = 0.0
+        self._scope_retry_after_turn: int = 0
         # v0.9.2: count writes dropped because the backend never initialized,
         # and log the first one loudly (issue #50, layer 2). A silent drop lets
         # the model believe a memory was saved when it was not.
@@ -2087,9 +2096,16 @@ class YantrikDBMemoryProvider(MemoryProvider):
         try:
             here = self._client.list_records(namespace=resolved, limit=1)
             there = self._client.list_records(namespace=base, limit=1)
-        except (YantrikDBError, AttributeError):
+        except (YantrikDBError, AttributeError) as e:
             # Older engines have no list_records; an absent probe is not a
-            # finding, and inventing a scope warning would be worse than silence.
+            # finding. Stay "unknown" so a later turn can try again instead of
+            # latching a state we could not establish.
+            self._scope_state = "unknown"
+            self._scope_retry_after_turn = self._turn_number + _SCOPE_RETRY_BACKOFF_TURNS
+            # A failed re-check must not keep showing the previous hint: it may
+            # already be false, and "unknown" means exactly that we cannot tell.
+            self._namespace_hint = None
+            logger.debug("YantrikDB scope probe unavailable (%s) — will retry", e)
             return
         if not here.get("records") and there.get("records"):
             self._namespace_hint = (
@@ -2097,7 +2113,36 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 f"records, while `{base}` does — recall here returns nothing "
                 f"although the store is not empty"
             )
+            self._scope_state = "hinted"
             logger.warning("YantrikDB scope: %s", self._namespace_hint)
+        else:
+            self._namespace_hint = None
+            self._scope_state = "clean"
+        self._scope_checked_at = time.monotonic()
+
+    def _should_check_scope(self) -> bool:
+        """Whether the scope probe is due: never checked, retry due, or TTL elapsed."""
+        now = time.monotonic()
+        if self._scope_state == "unknown":
+            if self._turn_number < self._scope_retry_after_turn:
+                return False
+            # Invalidation can happen on every write; without this floor an
+            # active session would pay two list_records probes per turn.
+            return self._scope_checked_at == 0.0 or (now - self._scope_checked_at) >= _SCOPE_MIN_RECHECK_SECONDS
+        return (now - self._scope_checked_at) >= _SCOPE_TTL_SECONDS
+
+    def _invalidate_scope(self) -> None:
+        """A write can only make an *active hint* false; clean stays clean.
+
+        Invalidating on every persisted write would defeat the TTL bound: an
+        agent that writes each turn would probe every turn. Only "hinted" can
+        become a lie, so only "hinted" is invalidated.
+        """
+        if self._scope_state != "hinted":
+            return
+        self._scope_state = "unknown"
+        self._namespace_hint = None
+        self._scope_retry_after_turn = 0
 
     def _auto_mount_packs(self) -> None:
         """Mount the operator's declared packs for this session (v0.11).
@@ -2174,6 +2219,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
 
         old_session_id = self._session_id
         self._session_id = new_session_id or ""
+        # A new session must re-check the scope; the diagnostic state is not
+        # session-independent. The writing target (`_namespace`) is unchanged.
+        self._scope_state = "unknown"
+        self._namespace_hint = None
+        self._scope_retry_after_turn = 0
 
         # A reset/new conversation should not consume stale prefetched recall.
         # For resume/branch/compression, drop only the session we just left;
@@ -2373,9 +2423,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     "for diagnostics."
                 )
             return rules
-        if not self._scope_checked:
+        if self._should_check_scope():
             self._check_namespace_scope()
-            self._scope_checked = True
         scope_line = (
             "Owner scoping enabled; memories are isolated by resolved owner namespace.\n"
             if self._scope_metadata
@@ -5586,6 +5635,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 self._write_inflight[path] = self._write_inflight.get(path, 0) + 1
             elif settles and self._write_inflight.get(path):
                 self._write_inflight[path] -= 1
+        if state == "persisted":
+            # A record now exists (or may exist, for keyed reuse) in the write
+            # target; the "this scope is empty" hint must be re-established.
+            self._invalidate_scope()
 
     @contextlib.contextmanager
     def _write_span(self, path: str):
