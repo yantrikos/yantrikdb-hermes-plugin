@@ -1040,10 +1040,12 @@ class TestSessionSwitch:
         assert provider._session_id == "sess-2"
 
     def test_reset_clears_prefetch_cache(self, provider):
+        # The cache is a single pending request record now; a reset must drop it.
         with provider._prefetch_lock:
-            provider._prefetch_results["sess-1"] = "old recall"
+            provider._prefetch_pending = {"request": 1, "session": "sess-1",
+                                          "block": "old recall", "skills": []}
         provider.on_session_switch("sess-2", reset=True)
-        assert provider._prefetch_results == {}
+        assert provider._prefetch_pending is None
 
 
 class TestPrefetch:
