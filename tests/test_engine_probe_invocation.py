@@ -21,11 +21,6 @@ import sys
 
 import pytest
 
-try:
-    from _engine_probe import engine_available
-except ImportError:  # pragma: no cover
-    from tests._engine_probe import engine_available
-
 #: The interpreter the running one was created from. A venv always disables user
 #: site (`ENABLE_USER_SITE = False`), so a user-site test must run on the base.
 BASE = getattr(sys, "_base_executable", sys.executable)
@@ -40,48 +35,45 @@ def test_minus_capital_i_is_what_dropped_user_site():
     code = "import site, json; print(json.dumps(site.ENABLE_USER_SITE))"
     assert json.loads(_run(BASE, ["-I"], code).stdout) is False
     assert json.loads(_run(BASE, ["-P"], code).stdout) is True
+    # The probe's actual pair keeps site processing on.
+    assert json.loads(_run(BASE, ["-E", "-P"], code).stdout) is True
 
 
-def test_user_site_install_is_visible_to_the_probe_flags(tmp_path):
-    """An engine installed with --user must be found; that is the whole point.
+def test_user_site_install_is_visible_to_the_probe_flags():
+    """An engine installed with --user must be visible to the probe's flags.
 
-    The stub is installed BEFORE the probe runs: `site` only appends the user site
-    directory to `sys.path` when it exists, so a path check on a missing directory
-    proves nothing.
+    This test must not write into the developer's real user site-packages: an
+    import there leaves `__pycache__` behind even after the `.py` is removed, and
+    `-E` ignores `PYTHONDONTWRITEBYTECODE`. Observe the interpreter's own state
+    instead: `-E -P` keeps `site.ENABLE_USER_SITE` true and leaves `USER_SITE` on
+    `sys.path` whenever the directory exists.
     """
-    enabled, user_site = json.loads(
-        _run(BASE, ["-E", "-P"], "import site, json; print(json.dumps([site.ENABLE_USER_SITE, site.USER_SITE]))").stdout
+    data = json.loads(
+        _run(
+            BASE,
+            ["-E", "-P"],
+            "import site, sys, json; print(json.dumps([site.ENABLE_USER_SITE, site.USER_SITE, sys.path]))",
+        ).stdout
     )
+    enabled, user_site, path = data
     if not enabled or not user_site:
         pytest.skip("this interpreter has no user site (a venv always disables it)")
 
-    created_dir = not os.path.isdir(user_site)
-    try:
-        os.makedirs(user_site, exist_ok=True)
-        stub = os.path.join(user_site, "probe_user_site_stub.py")
-        with open(stub, "w", encoding="utf-8") as fh:
-            fh.write("MARKER = 'visible'\n")
-        try:
-            # The probe's exact invocation must see it.
-            ok = _run(BASE, ["-E", "-P"], "import probe_user_site_stub as m; print(m.MARKER)")
-            assert ok.returncode == 0, ok.stderr
-            assert ok.stdout.strip() == "visible"
-            # ... and the user site must be on the path, now that it exists.
-            path = json.loads(_run(BASE, ["-E", "-P"], "import sys, json; print(json.dumps(sys.path))").stdout)
-            assert user_site in path, f"user site {user_site} missing from sys.path under -E -P"
-            # The control: the old flag would not have seen it.
-            assert _run(BASE, ["-I"], "import probe_user_site_stub").returncode != 0, \
-                "-I unexpectedly saw a user-site install"
-        finally:
-            os.unlink(stub)
-    except OSError as e:  # pragma: no cover - read-only user site
-        pytest.skip(f"user site not writable: {e}")
-    finally:
-        if created_dir:
-            try:
-                os.rmdir(user_site)
-            except OSError:
-                pass
+    assert enabled is True
+    if not os.path.isdir(user_site):
+        pytest.skip("user site directory does not exist; nothing to observe")
+    assert user_site in path, f"user site {user_site} missing from sys.path under -E -P"
+
+    # Control: -I removes it.
+    data_i = json.loads(
+        _run(
+            BASE,
+            ["-I"],
+            "import site, sys, json; print(json.dumps([site.ENABLE_USER_SITE, sys.path]))",
+        ).stdout
+    )
+    assert data_i[0] is False
+    assert user_site not in data_i[1]
 
 
 def test_the_probe_does_not_import_the_plugin_tree(monkeypatch, tmp_path):

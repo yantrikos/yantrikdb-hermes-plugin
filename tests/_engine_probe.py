@@ -1,14 +1,15 @@
-"""Ein Ort fuer die Frage "ist die native Engine importierbar?".
+"""One place for the question "is the native engine importable?".
 
-Sie taucht in mehreren Testmodulen auf, und jede Kopie hatte denselben Fehler:
-`importlib.util.find_spec("yantrikdb._yantrikdb_rust")` beantwortet die Frage gegen
-das **bereits importierte** Paket. Der Plugin-Baum heisst wie die Engine, also
-meldete die Probe "nicht installiert", sobald das Plugin importiert war — und das
-hing an der Sammelreihenfolge. Am 12.12.2026 ergab derselbe Commit 754 passed /
-6 skipped bzw. 726 passed / 34 skipped, je nach Aufrufweg.
+It appears in several test modules, and every copy had the same bug:
+`importlib.util.find_spec("yantrikdb._yantrikdb_rust")` answers against the
+**already imported** package. The plugin tree shares the engine's top-level name,
+so the probe reported "not installed" as soon as the plugin was imported — and
+that depended on collection order. On 2026-12-12 the same commit produced
+754 passed / 6 skipped vs 726 passed / 34 skipped depending on the entry point.
 
-Diese Probe laeuft in einem eigenen Prozess mit `-I`: dort ist weder PYTHONPATH
-noch der Arbeitsbaum auf `sys.path`.
+The probe runs in its own process with `-E -P`: neither PYTHONPATH nor the
+working tree is on `sys.path`, while site processing (system and user) is left
+alone.
 """
 from __future__ import annotations
 

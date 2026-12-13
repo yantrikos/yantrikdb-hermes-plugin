@@ -9,7 +9,6 @@ wheel is present (local dev, the e2e lane).
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -28,8 +27,8 @@ _REPO = Path(__file__).resolve().parent.parent
 _BENCH = _REPO / "benchmarks"
 
 
-# Die Verfuegbarkeitsprobe liegt zentral: eine prozessweite Antwort,
-# unabhaengig davon, welches Paket schon importiert ist.
+# The availability probe lives in one place: one process-wide answer,
+# independent of which package has already been imported.
 _engine_available = engine_available
 
 
