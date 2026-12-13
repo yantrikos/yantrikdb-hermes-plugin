@@ -13,8 +13,6 @@ yields no pair at all.
 """
 from __future__ import annotations
 
-import pytest
-
 
 def _schema(provider_module) -> dict:
     provider = provider_module.YantrikDBMemoryProvider()

@@ -345,7 +345,7 @@ RECALL_SCHEMA = {
                 "type": "array",
                 "items": {"type": "string"},
                 "description": (
-                    "v0.6+: list of rids (from a PRIOR recall) that were "
+                    "List of rids (from a PRIOR recall) that were "
                     "surfaced but did NOT fit — the negative side of the same "
                     "event as `reinforce`. The engine forms a preference pair "
                     "only between a positive and a negative label of the SAME "
