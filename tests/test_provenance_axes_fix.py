@@ -6,9 +6,8 @@ DDL default `'user'` labelled delegated subagent findings as user statements.
 from __future__ import annotations
 
 import json
-import sqlite3
-import sys
 import subprocess
+import sys
 import time
 import types
 from unittest.mock import MagicMock
