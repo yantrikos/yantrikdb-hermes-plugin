@@ -3661,7 +3661,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 forgotten: list[dict[str, Any]] = []
                 for rid in forget_rids:
                     try:
-                        resp = client.forget(rid, "hygiene_cleanup")
+                        resp = client.forget(rid)
                         found = bool(resp.get("found", False))
                     except YantrikDBError as e:
                         forgotten.append({"rid": rid, "error": str(e)})
