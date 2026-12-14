@@ -150,7 +150,7 @@ def test_capture_user_is_the_default_and_touches_no_ledger(make_provider, provid
 # --- capture=conversation ---------------------------------------------------------
 
 @_needs_engine
-def test_conversation_keeps_user_and_assistant_skips_tool_and_stops_main_user_writes(make_provider, home):
+def test_conversation_keeps_user_and_assistant_skips_tool_and_keeps_main_user_writes(make_provider, home):
     p = make_provider(capture="conversation")
     assert p._capture == "conversation" and p._ledger is not None
     msgs = _conversation()
@@ -167,8 +167,15 @@ def test_conversation_keeps_user_and_assistant_skips_tool_and_stops_main_user_wr
     assert all(t["domain"] == "turn" for t in turns)
     out = _outcomes(p)
     assert out.get("ledger.tool|discarded|conversation-level") == 1
-    assert "sync.user|persisted" not in out
-    assert _main_user_rows(p) == []
+    # 0.35.1: the user turn stays in the main store as well, because the automatic
+    # recall block and the plain recall tool read only the main store. It points at
+    # its ledger record.
+    assert out.get("sync.user|persisted") == 1
+    main_users = _main_user_rows(p)
+    assert len(main_users) == 1
+    src = (main_users[0].get("metadata") or {}).get("src") or {}
+    assert src.get("session_id") == "S1" and src.get("rid") == turns[0]["rid"]
+    assert src.get("seq") == turns[0]["metadata"]["seq"]
     assert "yantrikdb-ledger.db" in _ledger_files(home)
 
 
@@ -472,3 +479,100 @@ def test_capture_settings_parse(provider_module, client_module):
     assert limits == {"user": 100, "assistant": 12000, "tool": 7, "delegate": 12000}
     assert L.parse_capture_limits({"assistant": 50})["delegate"] == 50
     assert L.default_ledger_path("/data/yantrikdb-memory.db").replace("\\", "/") == "/data/yantrikdb-ledger.db"
+
+
+# --- hosts that pass one turn per call, without message_uid (0.35.1) --------------
+
+_SLICES = [
+    ("which database does the billing service use", "Billing runs on Postgres 16."),
+    ("who approved PR 418", "PR 418 was approved by Dana."),
+    ("what is the staging host", "Staging is kestrel-7 in rack 4."),
+]
+
+
+def _slice(user: str, asst: str) -> list[dict[str, Any]]:
+    return [{"role": "user", "content": user}, {"role": "assistant", "content": asst}]
+
+
+@_needs_engine
+def test_uidless_one_turn_slices_all_reach_the_ledger_and_the_main_store(make_provider):
+    """The bake-off replay shape: each turn its own [user, assistant] slice, no uids.
+
+    0.35.0 keyed a uid-less message by (session, position, role), so every user turn
+    sat at position 0 under one key and only the first exchange reached the ledger;
+    a 0.35.1 candidate that skipped "replayed" user turns by that key then kept only
+    the first user turn in the main store (the replay harness found 0/73 later turns).
+    """
+    p = make_provider(capture="conversation", extraction_enabled=False)
+    for user, asst in _SLICES:
+        _turn(p, _slice(user, asst))
+    turns = p._ledger.session_turns("S1")
+    assert [t["text"] for t in turns if t["metadata"]["role"] == "user"] == [u for u, _ in _SLICES]
+    assert [t["text"] for t in turns if t["metadata"]["role"] == "assistant"] == [a for _, a in _SLICES]
+    rows = p._client.recall("database approved staging host", namespace=p._namespace, top_k=20,
+                            skip_reinforce=True).get("results") or []
+    main_users = {r["text"] for r in rows if (r.get("metadata") or {}).get("role") == "user"}
+    assert main_users == {u for u, _ in _SLICES}
+    # Every main-store user row points at its own ledger turn.
+    by_text = {t["text"]: t["rid"] for t in turns}
+    for r in rows:
+        md = r.get("metadata") or {}
+        if md.get("role") == "user":
+            assert (md.get("src") or {}).get("rid") == by_text[r["text"]]
+
+
+@_needs_engine
+def test_a_replayed_uidless_slice_is_not_captured_twice(make_provider):
+    p = make_provider(capture="conversation", extraction_enabled=False)
+    user, asst = _SLICES[0]
+    _turn(p, _slice(user, asst))
+    _turn(p, _slice(user, asst))
+    assert [t["metadata"]["role"] for t in p._ledger.session_turns("S1")] == ["user", "assistant"]
+
+
+@_needs_engine
+def test_identical_uidless_user_turns_each_reach_the_main_store(make_provider):
+    """Two separate "yes" turns sent as one-turn slices without uids share a ledger key
+    (only a uid tells them apart), but the main store still gets both: a turn is
+    skipped there only when the ledger holds it under the host's message_uid."""
+    p = make_provider(capture="conversation", extraction_enabled=False)
+    _turn(p, _slice("yes", "Deploying the parser fix now."))
+    _turn(p, _slice("yes", "Rolling back the cache change now."))
+    rows = p._client.list_records(namespace=p._namespace, limit=50).get("records") or []
+    yes_rows = [r for r in rows if (r.get("metadata") or {}).get("role") == "user" and r.get("text") == "yes"]
+    assert len(yes_rows) == 2
+
+
+@_needs_engine
+def test_session_end_full_list_does_not_recapture_uidless_slices(make_provider):
+    """One-turn slices during the session, then the whole list at session end: the
+    same messages at new positions must not be captured again (a position-keyed
+    candidate went from 6 records to 16 on a 3-turn session)."""
+    p = make_provider(capture="conversation", extraction_enabled=False)
+    full: list[dict[str, Any]] = []
+    for user, asst in _SLICES:
+        _turn(p, _slice(user, asst))
+        full += _slice(user, asst)
+    assert len(p._ledger.session_turns("S1")) == 2 * len(_SLICES)
+    p.on_session_end(full)
+    _join(p)
+    turns = p._ledger.session_turns("S1")
+    assert len(turns) == 2 * len(_SLICES), [t["text"][:30] for t in turns]
+
+
+@_needs_engine
+def test_uidless_tool_call_only_turns_are_told_apart(make_provider):
+    """Assistant turns that only call a tool have empty content; their tool calls
+    are part of their identity, so two different calls are two records."""
+    p = make_provider(capture="conversation", extraction_enabled=False)
+
+    def call(cid: str, cmd: str) -> dict[str, Any]:
+        return {"role": "assistant", "content": "",
+                "tool_calls": [{"id": cid, "type": "function",
+                                "function": {"name": "terminal", "arguments": json.dumps({"command": cmd})}}]}
+
+    _turn(p, [{"role": "user", "content": "run the tests"}, call("c1", "pytest -q")])
+    _turn(p, [{"role": "user", "content": "now lint"}, call("c2", "ruff check .")])
+    asst = [t for t in p._ledger.session_turns("S1") if t["metadata"]["role"] == "assistant"]
+    assert len(asst) == 2
+    assert "pytest -q" in asst[0]["text"] and "ruff check ." in asst[1]["text"]

@@ -248,12 +248,32 @@ def _session_fact_key(session_id: str) -> str:
 
 
 def message_key(session_id: str, pos: int, msg: dict[str, Any]) -> str:
-    """Idempotency key: the host's ``message_uid``, else a hash of (session, position, role)."""
+    """Idempotency key: the host's ``message_uid``, else a hash of (session, role,
+    content).
+
+    Without a uid, position is not an identity. A host that passes each turn as its
+    own slice puts every user message at position 0 (0.35.0 keyed them all alike, so
+    only a session's first exchange reached the ledger until session end), and the
+    same message sits at another position in the full list passed at session end
+    (keying by position and content re-captured it there). Session, role and content
+    identify it the same way in every slice. Two identical messages from the same
+    role in one session (two separate "yes" turns) share a key and keep one ledger
+    record; only a uid can tell those apart. ``pos`` is kept in the signature for
+    callers and is not part of the key.
+    """
     uid = msg.get("message_uid")
     if isinstance(uid, str) and uid:
         return f"uid:{uid}"
-    raw = f"{session_id}\x1f{pos}\x1f{msg.get('role')}"
-    return "pos:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+    # Everything that makes one message differ from another of the same role: an
+    # assistant turn that only calls a tool has empty content, so its tool calls
+    # (and a tool result's call id) must be part of the identity.
+    body = json.dumps(
+        {k: msg.get(k) for k in ("content", "tool_calls", "tool_call_id", "name")},
+        sort_keys=True, ensure_ascii=False, default=str,
+    )
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    raw = f"{session_id}\x1f{msg.get('role')}\x1f{digest}"
+    return "msg:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
 @dataclass
