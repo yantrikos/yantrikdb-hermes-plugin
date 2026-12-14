@@ -216,8 +216,8 @@ class TestProviderForgetReason:
             {"action": "apply", "forget_rids": ["r1", "r2"]},
         )
         assert mock_client.forget.call_args_list == [
-            call("r1", "hygiene_cleanup"),
-            call("r2", "hygiene_cleanup"),
+            call("r1"),
+            call("r2"),
         ]
         payload = json.loads(out)
         assert payload["forgotten_count"] == 2
