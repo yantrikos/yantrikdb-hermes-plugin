@@ -5,10 +5,10 @@ is replaced by a typed placeholder such as ``[REDACTED:github_token]``.
 ``Finding`` records the rule, the span in the *original* text and the
 placeholder. It never holds the secret itself.
 
-This module is not wired into any write path yet. Whether it always runs on
-automatic capture, and which hex mode is the default, are maintainer
-decisions (#160). Callers that do wire it in must **fail closed**: use
-``scrub_or_raise()`` and write nothing when it raises ``ScrubError``.
+The provider runs it on every write path, always (no off switch; #160, #168),
+with ``hex_mode`` from the ``scrub_hex_mode`` setting (default ``cue``). Callers
+must **fail closed**: use ``scrub_or_raise()`` and write nothing when it raises
+``ScrubError``.
 
 Rules run in a fixed order, and where two spans tie the earlier rule names
 the placeholder:
