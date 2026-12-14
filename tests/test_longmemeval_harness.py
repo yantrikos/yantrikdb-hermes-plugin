@@ -134,3 +134,39 @@ def test_harness_end_to_end_on_synthetic_sessions(tmp_path):
     # 2023/05/22 10:05 UTC + message index 0: the shim reached the engine write.
     assert row2["top_hit_created_at"] == pytest.approx(1684749900.0, abs=1.0)
     assert row2["ranked"][0] == "sess_dog"
+
+
+def test_pack_coverage_counts_whole_evidence_turns_only():
+    h = _helpers()
+    entry = json.loads(json.dumps(_DATA[0]))
+    entry["haystack_sessions"][1][0]["has_answer"] = True
+    entry["haystack_sessions"][0][0]["has_answer"] = True  # not an answer session: ignored
+    ev = h.evidence_turns(entry)
+    assert ev == ["My dog Biscuit is a golden retriever and loves swimming."]
+    pack = "[2023-05-22 10:05 · user · turn 0]\nMy dog Biscuit is a golden\nretriever and loves swimming.\n"
+    assert h.pack_coverage(pack, ev) == {"all": True, "n_ev": 1, "n_in": 1}
+    clipped = "My dog Biscuit is a golden retriever"
+    assert h.pack_coverage(clipped, ev) == {"all": False, "n_ev": 1, "n_in": 0}
+    assert h.pack_coverage(pack, [])["all"] is False
+
+
+@pytest.mark.skipif(_engine_gate(), reason="native yantrikdb engine wheel not installed")
+def test_harness_scores_evidence_packs(tmp_path):
+    entry = json.loads(json.dumps(_DATA[0]))
+    entry["haystack_sessions"][1][0]["has_answer"] = True
+    data = tmp_path / "data.json"
+    data.write_text(json.dumps([entry]), encoding="utf-8")
+    out = tmp_path / "out.jsonl"
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("YANTRIKDB_") and k != "PYTHONPATH"}
+    proc = subprocess.run(
+        [sys.executable, str(_SCRIPT), str(data), str(out), "--config", "capture=conversation",
+         "--config", "recall_rerank=false",
+         "--pack-modes", "hits,mixed,sessions", "--pack-budgets", "1000,8000"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300)
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    row = json.loads(out.read_text(encoding="utf-8").splitlines()[0])
+    assert set(row["pack"]) == {f"{m}@{b}" for m in ("hits", "mixed", "sessions") for b in (1000, 8000)}
+    for key, cell in row["pack"].items():
+        assert cell["n_ev"] == 1 and cell["chars"] <= int(key.split("@")[1])
+    assert row["pack"]["hits@8000"]["all"] is True
