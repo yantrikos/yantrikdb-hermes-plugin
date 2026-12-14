@@ -80,6 +80,7 @@ except ImportError:
         import json
         return json.dumps({"error": message})
 
+from . import provenance as _prov
 from .client import (
     DEFAULT_NAMESPACE,
     RESOLVE_STRATEGIES,
@@ -424,6 +425,17 @@ RECALL_SCHEMA = {
                     "roll back). Not combinable with include_superseded or "
                     "expand_entities: historical recall takes neither, so "
                     "the combination is refused rather than ignored."
+                ),
+            },
+            "include_source": {
+                "type": "boolean",
+                "description": (
+                    "Default false. true: each memory derived from a conversation "
+                    "(it carries metadata.src) comes back with `source`: the exact "
+                    "turn it was derived from, read from the conversation ledger, "
+                    "and a `check` saying whether the memory's identifiers and "
+                    "numbers occur in that turn (grounded / ungrounded / "
+                    "unchecked / clipped). Needs capture=conversation or full."
                 ),
             },
         },
@@ -1581,6 +1593,18 @@ def _dedupe_and_rank_results(
     return merged[:limit]
 
 
+def _src_meta(ledger: Any, session_id: str, pointer: dict[str, Any] | None) -> dict[str, Any]:
+    """``{"src": ...}`` for a derived write when a ledger exists, else ``{}`` (#162).
+
+    Without a ledger (``capture=user``) nothing is added: there is no record a
+    ``seq`` could name, and a number written now would point at the wrong turn once
+    a ledger numbers the same session from 0.
+    """
+    if ledger is None:
+        return {}
+    return {_prov.SRC_KEY: _prov.make_src(session_id, pointer)}
+
+
 def _estimate_importance(text: str) -> float:
     """Cheap heuristic for ambient writes via sync_turn.
 
@@ -1887,6 +1911,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._ledger: Any = None
         # Turn counter per session for hosts that pass no ``messages`` slice.
         self._ledger_synthetic_turns: dict[str, int] = {}
+        # #162 derived-memory provenance. Writes made during a turn wait in the binder
+        # for that turn's ledger record. The last assistant turn's pointer per session
+        # serves the next turn's confirmation carve-out. Idle without a ledger.
+        self._src_binder = _prov.SourceBinder()
+        self._prior_assistant_src: dict[str, dict[str, Any] | None] = {}
+        self._cascade_counts: dict[str, int] = {}
 
     # -- Identity ---------------------------------------------------------
 
@@ -2400,23 +2430,147 @@ class YantrikDBMemoryProvider(MemoryProvider):
         return ledger
 
     def _cascade_forgotten_session(self, session_id: str, rids: list[str]) -> None:
-        """Hook for #162: forget main-store records derived from a forgotten session.
+        """#162: forget the main-store records derived from a forgotten session.
 
-        Nothing in the main store points at ledger records yet, so there is nothing
-        to cascade to. #162 adds the ``src`` pointers and fills this in.
+        The ledger's ``on_forget`` hook. A derived record carries
+        ``metadata.src.session_id``; the main store has no index on metadata, so this
+        pages once through the agent's namespace, and through the shared-brain
+        namespace for this agent's own mirrors. Forgetting a session is rare and
+        explicit, and a scan cannot miss a record the way a side index could
+        (a pending write, a write from an earlier process).
         """
-        logger.debug(
-            "YantrikDB forget_session %s: %d ledger records forgotten; no derived "
-            "records to cascade to yet (#162)", session_id, len(rids),
+        self._src_binder.forget_session(session_id)
+        client = self._client
+        forgotten = 0
+        if client is not None:
+            namespaces = [self._namespace]
+            shared = self._shared_brain_namespace()
+            if shared and shared != self._namespace:
+                namespaces.append(shared)
+            for ns in namespaces:
+                for rid in self._derived_rids(client, ns, session_id):
+                    try:
+                        if client.forget(rid).get("found"):
+                            forgotten += 1
+                    except YantrikDBError as e:
+                        logger.warning(
+                            "YantrikDB forget_session %s: derived record %s not forgotten: %s",
+                            session_id, rid, e,
+                        )
+        self._cascade_counts[session_id] = forgotten
+        self._src_binder.count("cascade.forgotten", forgotten)
+        logger.info(
+            "YantrikDB forget_session %s: %d ledger records, %d derived records forgotten",
+            session_id, len(rids), forgotten,
         )
 
+    def _derived_rids(self, client: Any, namespace: str, session_id: str) -> list[str]:
+        """Rids in ``namespace`` whose ``metadata.src.session_id`` is ``session_id``."""
+        out: list[str] = []
+        cursor: str | None = None
+        while True:
+            try:
+                page = client.list_records(namespace=namespace, limit=500, since_rid=cursor)
+            except (YantrikDBError, AttributeError) as e:
+                logger.warning("YantrikDB forget_session scan of %s failed: %s", namespace, e)
+                return out
+            records = page.get("records") or []
+            for r in records:
+                md = r.get("metadata") or {}
+                src = md.get(_prov.SRC_KEY)
+                if not isinstance(src, dict) or src.get("session_id") != session_id:
+                    continue
+                if namespace != self._namespace and (
+                    md.get("shared_brain_origin_namespace") != self._namespace
+                ):
+                    continue  # another agent's record in the shared brain
+                if r.get("rid"):
+                    out.append(str(r["rid"]))
+            cursor = page.get("next_cursor")
+            if not cursor or not records:
+                return out
+
     def forget_session(self, session_id: str) -> dict[str, Any]:
-        """Forget a session's ledger records (and, via the #162 hook, what derives from them)."""
+        """Forget a session's ledger records and every main-store record derived from it."""
         if self._ledger is None:
             return {"session_id": session_id, "forgotten": 0, "ledger": False}
         if self._sync_thread and self._sync_thread.is_alive():
             self._sync_thread.join(timeout=_SYNC_JOIN_SECS)
-        return dict(self._ledger.forget_session(session_id))
+        self._cascade_counts.pop(session_id, None)
+        out = dict(self._ledger.forget_session(session_id))
+        out["derived_forgotten"] = self._cascade_counts.pop(session_id, 0)
+        return out
+
+    # -- Derived-memory provenance (#162) ----------------------------------
+
+    def _src_pointer_now(self, ledger: Any, session_id: str, token: int) -> tuple[bool, dict[str, Any] | None]:
+        """``(settled, pointer)`` of the turn a write is made in; ``(False, None)`` without a ledger."""
+        if ledger is None:
+            return False, None
+        return self._src_binder.pointer(session_id, token)
+
+    def _src_hold(
+        self, ledger: Any, client: Any, session_id: str, token: int, rid: Any, namespace: str,
+        settled: bool,
+    ) -> None:
+        """After a derived write made during a turn: bind now, or wait for the turn."""
+        if ledger is None or not rid or settled:
+            return
+        done, pointer = self._src_binder.register(session_id, token, str(rid), namespace)
+        if done:
+            # The turn was captured while this write ran: bind it here.
+            self._bind_source(ledger, client, str(rid), namespace, session_id, pointer)
+        else:
+            self._src_binder.count("src.pending")
+
+    def _bind_source(
+        self, ledger: Any, client: Any, rid: str, namespace: str, session_id: str,
+        pointer: dict[str, Any] | None,
+    ) -> None:
+        """Merge the source turn's pointer into a derived record, then self-check it."""
+        binder = self._src_binder
+        if not pointer or not pointer.get("rid"):
+            # The turn has no ledger record (empty, scrub refusal, session moved on).
+            binder.count("src.unbound")
+            return
+        try:
+            client.correct(
+                rid, "source turn (#162)", allowed={namespace},
+                metadata_merge={_prov.SRC_KEY: _prov.make_src(session_id, pointer)},
+            )
+        except YantrikDBError as e:
+            binder.count("src.bind_failed")
+            logger.debug("YantrikDB source binding of %s failed: %s", rid, e)
+            return
+        binder.count("src.bound")
+        try:
+            rec = client.get_memory(rid, allowed={namespace})
+        except YantrikDBError:
+            rec = None
+        if rec and rec.get("text") is not None:
+            self._count_check(ledger, str(rec.get("text") or ""), pointer)
+
+    def _count_check(
+        self, ledger: Any, memory_text: str, pointer: dict[str, Any] | None,
+        source_text: str | None = None,
+    ) -> str:
+        """Run the self-check for a derived write and count its outcome."""
+        if source_text is None:
+            turn = ledger.get_turn(str(pointer["rid"])) if (ledger is not None and pointer
+                                                            and pointer.get("rid")) else None
+            if turn is None:
+                self._src_binder.count("check.no-source")
+                return "no-source"
+            clipped = bool((turn.get("metadata") or {}).get("clipped"))
+            result = _prov.self_check(memory_text, str(turn.get("text") or ""), source_clipped=clipped)
+        else:
+            result = _prov.self_check(memory_text, source_text)
+        status = str(result["status"])
+        self._src_binder.count(f"check.{status}")
+        if status == _prov.UNGROUNDED:
+            logger.info("YantrikDB derived memory not grounded in its source turn: missing %s",
+                        result["missing"][:5])
+        return status
 
     def _ledger_messages(
         self, sid: str, messages: list[dict[str, Any]] | None, user: str, assistant: str,
@@ -2432,6 +2586,16 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 out.append({"role": role, "content": content,
                             "message_uid": f"synthetic:{sid}:{n}:{role}"})
         return out
+
+    def _ledger_source(self, ledger: Any, sid: str, key: str | None) -> dict[str, Any] | None:
+        """The ledger pointer of the message captured under ``key`` (#162), or None."""
+        if not key:
+            return None
+        try:
+            return ledger.source(sid, key)  # type: ignore[no-any-return]
+        except Exception as e:  # noqa: BLE001 - a missing pointer never breaks a turn
+            logger.debug("YantrikDB ledger source lookup failed: %s", e)
+            return None
 
     def _ledger_capture(
         self, ledger: Any, sid: str, msgs: list[dict[str, Any]],
@@ -2596,6 +2760,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._pending_conflicts = []
         self._pending_conflicts_last_poll = 0.0
         self._prior_assistant_by_session.clear()
+        self._prior_assistant_src.clear()
         self._ledger_synthetic_turns.clear()
         if self._ledger is not None:
             self._ledger.client.close()
@@ -2646,10 +2811,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # Wave B prior-assistant buffer is session-scoped; clear by key.
         if reset:
             self._prior_assistant_by_session.clear()
+            self._prior_assistant_src.clear()
         elif old_session_id:
             self._prior_assistant_by_session.pop(old_session_id, None)
+            self._prior_assistant_src.pop(old_session_id, None)
             if parent_session_id:
                 self._prior_assistant_by_session.pop(parent_session_id, None)
+                self._prior_assistant_src.pop(parent_session_id, None)
         # Conflict cache is namespace-scoped (not session-scoped), so it
         # survives session switches within the same namespace. Reset only
         # clears the timestamp so the next prefetch refreshes it.
@@ -3332,6 +3500,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
             self._ledger_messages(snapshot_sid, messages, text, (assistant_content or "").strip())
             if ledger is not None else []
         )
+        # #162: this turn's token (writes made during it wait on it) and the keys its
+        # user and assistant messages are captured under, so derived writes can point
+        # at their records exactly.
+        src_token = self._src_binder.close_turn(snapshot_sid) if ledger is not None else 0
+        user_key = ledger.last_key(snapshot_sid, ledger_msgs, "user") if ledger is not None else None
+        asst_key = ledger.last_key(snapshot_sid, ledger_msgs, "assistant") if ledger is not None else None
 
         # Determine §10.1 carve-out before clearing the prior buffer.
         from . import extractor as _ext
@@ -3353,6 +3527,22 @@ class YantrikDBMemoryProvider(MemoryProvider):
             # A transaction already inside the engine cannot be cancelled — it completes,
             # but nothing further is started after the session moved or the provider
             # began tearing down.
+            # 0. #161 ledger: every message of the slice not yet captured, any role.
+            # First (#162): what is derived from this turn points at its records, so
+            # they must exist before the derived writes.
+            user_src: dict[str, Any] | None = None
+            prior_src = self._prior_assistant_src.get(snapshot_sid)
+            if ledger is not None:
+                if ledger_msgs and _live():
+                    self._ledger_capture(ledger, snapshot_sid, ledger_msgs, guard=_live)
+                    user_src = self._ledger_source(ledger, snapshot_sid, user_key)
+                    self._prior_assistant_src[snapshot_sid] = self._ledger_source(
+                        ledger, snapshot_sid, asst_key)
+                for rid, ns in self._src_binder.settle(snapshot_sid, src_token, user_src):
+                    if not _live():
+                        break
+                    self._bind_source(ledger, client, rid, ns, snapshot_sid, user_src)
+
             # 1. Existing whole-message store of the user turn. From capture=
             # conversation upward the raw turn goes to the ledger instead (#161).
             if text and capture == "user" and cfg.sync_user_messages and _live():
@@ -3390,17 +3580,20 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         self._record_failure()
                         logger.debug("YantrikDB sync_turn failed: %s", e)
 
-            # 2. v0.5 Wave B — cheap-tier extraction.
+            # 2. v0.5 Wave B — cheap-tier extraction. With a ledger, each candidate
+            # points at the turn it was extracted from (#162).
             if text and cfg.extraction_enabled and cfg.extraction_tier == "cheap" and _live():
                 self._extract_and_record(
                     text, speaker="user", namespace=namespace,
                     snapshot_sid=snapshot_sid, guard=_live,
+                    src=_src_meta(ledger, snapshot_sid, user_src), ledger=ledger,
                 )
                 if prior_assistant:
                     self._extract_and_record(
                         prior_assistant, speaker="assistant",
                         namespace=namespace, snapshot_sid=snapshot_sid,
                         confirmed_by_user=True, guard=_live,
+                        src=_src_meta(ledger, snapshot_sid, prior_src), ledger=ledger,
                     )
 
             # 3. v0.7 Wave J — verbatim conversation buffer. Cheap, bounded,
@@ -3413,10 +3606,6 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     namespace=namespace,
                     guard=_live,
                 )
-
-            # 4. #161 ledger: every message of the slice not yet captured, any role.
-            if ledger is not None and ledger_msgs and _live():
-                self._ledger_capture(ledger, snapshot_sid, ledger_msgs, guard=_live)
 
         if self._sync_thread and self._sync_thread.is_alive():
             self._sync_thread.join(timeout=_SYNC_JOIN_SECS)
@@ -3523,8 +3712,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
         snapshot_sid: str,
         guard: Callable[[], bool] | None = None,
         confirmed_by_user: bool = False,
+        src: dict[str, Any] | None = None,
+        ledger: Any = None,
     ) -> None:
-        """Run the extractor over ``text`` and write candidates."""
+        """Run the extractor over ``text`` and write candidates.
+
+        ``src`` is ``{"src": {...}}`` when a ledger exists (#162): every candidate then
+        points at the turn it came from and is self-checked against ``text``.
+        """
         if self._client is None or self._config is None:
             return
         # Scrub BEFORE extraction: the url/email/possession patterns copy spans
@@ -3556,6 +3751,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 "certainty": cfg.extraction_certainty,
                 "confirmed_by_user": confirmed_by_user,
                 **c.metadata,
+                **(src or {}),
                 **self._write_scope_metadata(),
             }
             with self._write_span("sync.extract") as note:
@@ -3569,6 +3765,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     # Through _note_write_result, not a bare "persisted": a keyed
                     # write that conflicts must not read as a created row.
                     note("persisted", resp=resp)
+                    if src:
+                        self._src_binder.count("src.attached")
+                        if (src.get(_prov.SRC_KEY) or {}).get("rid"):
+                            # The source text is in hand: no read needed.
+                            self._count_check(ledger, c.text, None, source_text=text)
                 except YantrikDBAuthError as e:
                     note("failed", _http_reason(e))
                     logger.debug(
@@ -3795,12 +3996,20 @@ class YantrikDBMemoryProvider(MemoryProvider):
         remember_kwargs: dict[str, Any] = {}
         if supersedes_rid:
             remember_kwargs["supersedes_rid"] = supersedes_rid
+        # #162: the source of a mid-session remember is the user turn being answered.
+        # That turn reaches the ledger only after it ends, so the write usually carries
+        # {session_id} now and is bound to the turn's record by sync_turn.
+        ledger = self._ledger
+        sid = self._session_id
+        token = self._src_binder.open_token(sid) if ledger is not None else 0
+        settled, pointer = self._src_pointer_now(ledger, sid, token)
+        src_meta = _src_meta(ledger, sid, pointer)
         resp = client.remember(
             text,
             namespace=self._namespace,
             importance=importance,
             domain=args.get("domain"),
-            metadata={"session_id": self._session_id, **self._write_scope_metadata()},
+            metadata={"session_id": self._session_id, **src_meta, **self._write_scope_metadata()},
             idempotency_key=idempotency_key,
             **remember_kwargs,
         )
@@ -3821,10 +4030,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # v0.5 Wave E: mirror to the cross-agent shared brain when opted in.
         # Tag with source=agent:<name> so each contributor is traceable; a
         # failed mirror write doesn't break the primary remember path.
+        if src_meta:
+            self._src_binder.count("src.attached")
+            self._src_hold(ledger, client, sid, token, resp.get("rid"), self._namespace, settled)
         shared_ns = self._shared_brain_namespace()
         if shared_ns and shared_ns != self._namespace:
             try:
-                client.remember(
+                mirror = client.remember(
                     text,
                     namespace=shared_ns,
                     importance=importance,
@@ -3833,9 +4045,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         "session_id": self._session_id,
                         "source": f"agent:{self._agent_name()}",
                         "shared_brain_origin_namespace": self._namespace,
+                        **src_meta,
                         **self._write_scope_metadata(),
                     },
                 )
+                if src_meta:
+                    self._src_hold(ledger, client, sid, token, mirror.get("rid"), shared_ns, settled)
             except (YantrikDBClientError, YantrikDBError) as e:
                 logger.debug(
                     "YantrikDB shared-brain mirror write failed (%s): %s",
@@ -4037,6 +4252,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
 
         results = results[:top_k]
         self._record_success()
+        include_source = bool(args.get("include_source"))
 
         # v0.6.0 Wave F — record that these rids were surfaced (weak signal
         # used only by hygiene, never to boost ranking). After the top_k cut
@@ -4088,6 +4304,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 # Explainable recall — server returns a list of reasons per result.
                 "why_retrieved": why,
             })
+            if include_source:
+                # #162: the derived-to-raw hop. One point read on the ledger.
+                resolved = _prov.resolve(self._ledger, r)
+                if resolved is not None:
+                    compact[-1]["source"] = resolved
+                    status = (resolved.get("check") or {}).get("status")
+                    if status:
+                        self._src_binder.count(f"check.{status}")
         return json.dumps({"count": len(compact), "reranked": reranked, "results": compact})
 
     def _do_forget(self, args: dict[str, Any]) -> str:
@@ -4321,6 +4545,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
         payload["auto_recall"] = self._auto_recall_snapshot()
         if self._ledger is not None:
             payload["ledger"] = self._ledger.snapshot()
+            # #162: derived writes with a source pointer, bindings, and the self-check.
+            payload["provenance"] = self._src_binder.snapshot()
         payload["maintenance"] = {
             "consecutive_failures": self._maintenance_failures,
             "last_ok_at": (
@@ -6536,6 +6762,25 @@ class YantrikDBMemoryProvider(MemoryProvider):
         }
 
         def _run() -> None:
+            src_meta: dict[str, Any] = {}
+            pointer: dict[str, Any] | None = None
+            if ledger is not None:
+                # #161: the delegation is part of the conversation; the ledger keeps
+                # it as a `delegate` record (scrubbed and clipped there). First, so
+                # the main-store memory can point at it (#162).
+                try:
+                    ledger.record_delegation(
+                        session_id, task, result, child_session_id=child_session_id,
+                        child_message_uid=child_uid if isinstance(child_uid, str) else "",
+                    )
+                    pointer = self._ledger_source(ledger, session_id, ledger.delegation_key(
+                        session_id, task, result, child_session_id=child_session_id,
+                        child_message_uid=child_uid if isinstance(child_uid, str) else "",
+                    ))
+                except Exception as e:  # noqa: BLE001 - the ledger never breaks a hook
+                    self._note_write("ledger", "unknown", f"error:{type(e).__name__}", settles=False)
+                    logger.debug("YantrikDB ledger delegation failed: %s", e)
+                src_meta = _src_meta(ledger, session_id, pointer)
             with self._write_span("delegation") as note:
                 try:
                     # Scrub, then clip (#160), on this worker rather than the
@@ -6554,10 +6799,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         importance=0.65,
                         domain="work",
                         memory_type="episodic",
-                        metadata=metadata,
+                        metadata={**metadata, **src_meta},
                     )
                     self._record_success()
                     note("persisted", resp=resp)
+                    if src_meta:
+                        self._src_binder.count("src.attached")
+                        if pointer:
+                            self._count_check(ledger, text, pointer)
                 except ScrubError as e:
                     self._note_scrub_error("delegation", e, note)
                 except YantrikDBAuthError as e:
@@ -6574,17 +6823,6 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     note("unknown", "error")
                     self._record_failure()
                     logger.debug("YantrikDB on_delegation failed: %s", e)
-            if ledger is not None:
-                # #161: the delegation is part of the conversation; the ledger keeps
-                # it as a `delegate` record (scrubbed and clipped there).
-                try:
-                    ledger.record_delegation(
-                        session_id, task, result, child_session_id=child_session_id,
-                        child_message_uid=child_uid if isinstance(child_uid, str) else "",
-                    )
-                except Exception as e:  # noqa: BLE001 - the ledger never breaks a hook
-                    self._note_write("ledger", "unknown", f"error:{type(e).__name__}", settles=False)
-                    logger.debug("YantrikDB ledger delegation failed: %s", e)
 
         threading.Thread(
             target=_run, daemon=True, name="yantrikdb-delegation",
@@ -6614,6 +6852,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
         session_id = self._session_id
         namespace = self._namespace
         domain = "user" if target == "user" else "work"
+        # #162: like an explicit remember, a mirror is made during a turn and points
+        # at that turn's user message once the turn reaches the ledger. The token is
+        # taken here, on the caller's thread, so a slow worker still binds to its turn.
+        ledger = self._ledger
+        token = self._src_binder.open_token(session_id) if ledger is not None else 0
 
         def _run() -> None:
             # MEMORY.md / USER.md lines are written by the model from the
@@ -6623,8 +6866,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
             except ScrubError as e:
                 self._note_scrub_error("memory_md", e)
                 return
+            settled, pointer = self._src_pointer_now(ledger, session_id, token)
+            src_meta = _src_meta(ledger, session_id, pointer)
             try:
-                client.remember(
+                resp = client.remember(
                     clean,
                     namespace=namespace,
                     importance=0.7,
@@ -6633,10 +6878,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         "source": "hermes_memory_md",
                         "target": target,
                         "session_id": session_id,
+                        **src_meta,
                         **self._write_scope_metadata(),
                     },
                 )
                 self._record_success()
+                if src_meta:
+                    self._src_binder.count("src.attached")
+                    self._src_hold(ledger, client, session_id, token, resp.get("rid"), namespace, settled)
             except YantrikDBError as e:
                 self._record_failure()
                 logger.debug("YantrikDB on_memory_write failed: %s", e)

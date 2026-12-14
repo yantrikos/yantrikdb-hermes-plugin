@@ -261,6 +261,7 @@ class _Session:
     session_id: str
     manifest_rid: str | None = None
     seen: dict[str, str] = field(default_factory=dict)       # ikey -> rid
+    seqs: dict[str, int] = field(default_factory=dict)       # ikey -> seq (#162 pointers)
     passed: set[str] = field(default_factory=set)            # ikeys decided without a write
     next_seq: int = 0
     calls: dict[str, tuple[str, str]] = field(default_factory=dict)  # call id -> (name, command)
@@ -367,9 +368,11 @@ class Ledger:
             for rec in self._linked_turns(st.manifest_rid):
                 rmd = rec.get("metadata") or {}
                 ikey = rmd.get("ikey")
+                seq = rmd.get("seq")
                 if isinstance(ikey, str):
                     st.seen[ikey] = rec["rid"]
-                seq = rmd.get("seq")
+                    if isinstance(seq, int):
+                        st.seqs[ikey] = seq
                 if isinstance(seq, int):
                     max_seq = max(max_seq, seq)
             st.next_seq = max_seq + 1
@@ -526,7 +529,9 @@ class Ledger:
                 return False
             meta.update(extra)
             meta["redactions"] = redactions
-            # 2. #164 seam: receipts and mentions read the whole scrubbed text.
+            # 2. #164 seam: receipts and mentions read the whole scrubbed text. A
+            # receipt is written into this store with a `derived_from` link to the
+            # turn it came from; that turn's rid is ``seen[ikey]`` once step 4 ran.
             for derive in self.derivers:
                 try:
                     derive(DerivedInput(st.session_id, role, clean, dict(meta)), ikey)
@@ -558,6 +563,7 @@ class Ledger:
                 logger.debug("YantrikDB %s write failed: %s", path, e)
                 return False
             st.seen[ikey] = rid
+            st.seqs[ikey] = meta["seq"]
             st.next_seq += 1
             st.dirty = True
             c = st.counts
@@ -641,17 +647,28 @@ class Ledger:
                     logger.debug("YantrikDB ledger manifest update failed: %s", e)
             return written
 
+    @staticmethod
+    def delegation_key(
+        session_id: str, task: str, result: str, *,
+        child_session_id: str = "", child_message_uid: str = "",
+    ) -> str:
+        """The idempotency key of a ``delegate`` record (for :meth:`source`)."""
+        if child_message_uid:
+            return f"uid:{child_message_uid}"
+        raw = f"Delegated task: {task}\nResult: {result}"
+        h = hashlib.sha256(f"{session_id}\x1f{child_session_id}\x1f{raw}".encode()).hexdigest()
+        return "delegate:" + h[:32]
+
     def record_delegation(
         self, session_id: str, task: str, result: str, *,
         child_session_id: str = "", child_message_uid: str = "",
     ) -> bool:
         """One ``delegate`` record for a sub-agent's task and result."""
         raw = f"Delegated task: {task}\nResult: {result}"
-        if child_message_uid:
-            ikey = f"uid:{child_message_uid}"
-        else:
-            h = hashlib.sha256(f"{session_id}\x1f{child_session_id}\x1f{raw}".encode()).hexdigest()
-            ikey = "delegate:" + h[:32]
+        ikey = self.delegation_key(
+            session_id, task, result,
+            child_session_id=child_session_id, child_message_uid=child_message_uid,
+        )
         with self._lock:
             st = self._session(session_id)
             if ikey in st.seen or ikey in st.passed:
@@ -667,6 +684,40 @@ class Ledger:
             return self._write(st, "ledger.delegate", "delegate", raw, meta, {}, ikey, None)
 
     # -- read / forget -------------------------------------------------------
+
+    def source(self, session_id: str, ikey: str) -> dict[str, Any] | None:
+        """``{session_id, seq, rid}`` of the record written for ``ikey``, or None (#162).
+
+        Exact: the key a message was captured under, never a search.
+        """
+        with self._lock:
+            st = self._session(session_id)
+            rid = st.seen.get(ikey)
+            if not rid:
+                return None
+            return {"session_id": session_id, "seq": st.seqs.get(ikey), "rid": rid}
+
+    @staticmethod
+    def last_key(session_id: str, messages: list[dict[str, Any]], role: str) -> str | None:
+        """The key :meth:`capture` gives the last ``role`` message of this slice, or None."""
+        for pos in range(len(messages) - 1, -1, -1):
+            msg = messages[pos]
+            if isinstance(msg, dict) and msg.get("role") == role:
+                return message_key(session_id, pos, msg)
+        return None
+
+    def get_turn(self, rid: str) -> dict[str, Any] | None:
+        """One turn record by rid, while it is active (#162 resolution); else None."""
+        try:
+            rec = self.client.get_memory(rid)
+        except YantrikDBError as e:
+            logger.debug("YantrikDB ledger get_turn(%s) failed: %s", rid, e)
+            return None
+        if not rec or rec.get("text") is None or rec.get("consolidation_status", "active") != "active":
+            return None
+        if (rec.get("metadata") or {}).get("kind") != "turn":
+            return None
+        return dict(rec)
 
     def manifest(self, session_id: str) -> dict[str, Any] | None:
         """The session's manifest record (found by its fact key), or None."""
@@ -709,6 +760,7 @@ class Ledger:
                     forgotten.append(man)
             st.passed.update(st.seen)
             st.seen.clear()
+            st.seqs.clear()
             st.manifest_rid = None
             st.next_seq = 0
             st.counts = {}

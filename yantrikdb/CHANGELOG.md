@@ -5,6 +5,58 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 
 ## [Unreleased] — lifecycle request identity, serialised maintenance, turn recall
 
+### Added — #162: derived memories point back to their source turn
+
+- **`metadata.src = {session_id, seq, rid}`** on every memory the plugin derives
+  from a conversation, where `rid` is the ledger record of the source turn and
+  `seq` its place in the session. Four write paths:
+  - **extraction candidates** point at the user turn they were extracted from (or,
+    under the confirmation carve-out, at the assistant turn the user confirmed);
+  - **`yantrikdb_remember` called mid-session**, and its shared-brain mirror,
+    point at the user turn being answered;
+  - **MEMORY.md / USER.md mirrors** (`on_memory_write`) likewise;
+  - **delegation results** point at the ledger's `delegate` record.
+- **Only with a ledger** (`capture` = `conversation` or `full`). **At `user` no
+  `src` is written at all**, not even `{session_id, seq}`: there is no record a
+  `seq` could name, and when the store later moves to `conversation` the ledger
+  numbers the same session from 0, so an old `seq` would resolve to the wrong
+  turn. `session_id` is already in every write's top-level metadata.
+- **Writes made during a turn are bound when the turn is captured.** A remember or
+  a mirror runs before `sync_turn` puts its turn in the ledger, so it is written
+  with `src = {session_id}` and `sync_turn` merges in `seq` and `rid` once the turn
+  is written (`correct(metadata_merge=...)`, the rid is kept). The turn is taken
+  on the caller's thread, so a slow mirror still binds to its own turn. `sync_turn`
+  now writes the ledger first, before extraction, so candidates carry the full
+  pointer from the start.
+- **`yantrikdb_recall` `include_source: true`** returns, for each hit with a
+  `src`, a `source` object: the source turn verbatim (`text`, `role`, `seq`,
+  `session_id`, `created_at_iso`, `clipped`), read by one `get_memory` on the
+  ledger, plus the self-check. `status` is `ok`, `unbound` (made during a turn that
+  never reached the ledger), `missing` (the turn was forgotten) or `no-ledger`.
+  Without the flag the response is unchanged. The evidence packs of #166 reuse the
+  same resolver.
+- **The self-check needs no model.** A derived memory's identifiers and numbers
+  (tokens with a digit, `_ / # @`, camelCase or a dotted name) must occur in its
+  source turn; a joined reference may occur in parts (`example/repo#412` against
+  "PR #412 in example/repo"). Outcomes: `grounded`, `ungrounded` (with the missing
+  terms), `unchecked` (nothing to check) and `clipped` (missing, but the source
+  turn was clipped). It runs when a derived memory is written or bound and on every
+  `include_source` resolution; `yantrikdb_stats` reports the counts under
+  `provenance` (`check.*`, `src.attached`, `src.pending`, `src.bound`,
+  `src.unbound`, `cascade.forgotten`).
+- **Forgetting a session cascades.** `forget_session` (through the ledger's
+  `on_forget` hook) also forgets every main-store record whose `src.session_id`
+  matches, in the agent's namespace and the agent's own shared-brain mirrors, and
+  reports `derived_forgotten`. Records written at `capture=user` have no `src` and
+  are not touched.
+- The ledger gains `source(session_id, ikey)`, `get_turn(rid)`, `last_key(...)`
+  and `delegation_key(...)`; receipts (#164) will be linked `derived_from` their
+  tool turn at the seam in `Ledger._write`.
+- Limits: the source of an explicit remember is the user turn being answered, so a
+  memory the agent took from a tool result is reported `ungrounded` against it.
+  Records the engine derives itself (consolidation) keep their own
+  `synthesis_dependencies` and are not part of the cascade.
+
 ### Added — cross-encoder rerank for the recall tool (`recall_rerank`)
 
 - **`yantrikdb_recall` reranks by default.** The embedded engine (0.26.0+) takes
