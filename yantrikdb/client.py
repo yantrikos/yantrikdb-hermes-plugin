@@ -260,6 +260,20 @@ class YantrikDBConfig:
     # middle into the substrate (see on_pre_compress). On by default; set
     # False to skip the write when gists keep merging into unrelated records.
     compression_gist: bool = True
+    # scrub_hex_mode (#160): how the secret scrubber treats 32+ character hex.
+    #
+    # Every automatic write (the user turn, extraction candidates, the
+    # conversation buffer, the compression gist, delegations, the MEMORY.md
+    # mirror, the automatic recall query) and the explicit write tools pass
+    # through ``yantrikdb.scrub`` first. There is deliberately NO setting that
+    # turns scrubbing off. This knob only decides long hex:
+    #
+    #   "cue" (default) — hex next to a hash cue (``commit``, ``sha256:``,
+    #       git operations) is kept; every other 32+ hex value is redacted.
+    #   "strict"        — all 32+ hex is redacted, commit SHAs included.
+    #
+    # An unrecognised value is read as "strict": a typo must not weaken it.
+    scrub_hex_mode: str = "cue"
     # tool_profile (v0.10.0): how many tools the model sees every turn.
     #
     #   "core" (default) — the 7 tools an agent actually reaches for. ~1.1k
@@ -574,6 +588,7 @@ class YantrikDBConfig:
             compression_gist=_parse_bool(
                 _profile_env("YANTRIKDB_COMPRESSION_GIST"), default=True,
             ),
+            scrub_hex_mode=_parse_hex_mode(_profile_env("YANTRIKDB_SCRUB_HEX_MODE", "cue")),
             maintenance_cadence_turns=_parse_int(
                 _profile_env("YANTRIKDB_MAINTENANCE_CADENCE_TURNS"), 40,
             ),
@@ -797,6 +812,8 @@ class YantrikDBConfig:
                 continue
             if key == "url" and isinstance(val, str):
                 setattr(cfg, key, val.rstrip("/"))
+            elif key == "scrub_hex_mode":
+                setattr(cfg, key, _parse_hex_mode(val))
             elif key in int_fields:
                 setattr(cfg, key, _parse_int(val, getattr(cfg, key)))
             elif key in float_fields:
@@ -821,6 +838,26 @@ class YantrikDBConfig:
                 else:
                     setattr(cfg, key, val)
         return cfg
+
+
+_SCRUB_HEX_MODES = ("cue", "strict")
+
+
+def _parse_hex_mode(raw: Any) -> str:
+    """``cue`` or ``strict``; empty means the default ``cue``, anything else ``strict``.
+
+    An unknown mode would make every scrub raise and every write fail closed, and
+    silently falling back to the weaker default would undo what the operator
+    asked for. The stricter reading keeps both: writes continue, nothing that
+    "strict" would redact survives. The fallback is logged.
+    """
+    s = str(raw if raw is not None else "").strip().lower()
+    if not s:
+        return "cue"
+    if s in _SCRUB_HEX_MODES:
+        return s
+    logger.warning("YantrikDB scrub_hex_mode %r is not 'cue' or 'strict'; using 'strict'", raw)
+    return "strict"
 
 
 def _parse_int(raw: Any, default: int) -> int:

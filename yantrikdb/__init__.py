@@ -95,8 +95,16 @@ from .client import (
     unreadable_record,
 )
 from .embedded import make_backend
+from .scrub import HEX_MODES, ScrubError, scrub_or_raise
 
 logger = logging.getLogger(__name__)
+
+# Where a write path clips its text, the scrubber reads this much past the clip
+# point first. Scrub runs before clip (#160), so a secret that straddles the clip
+# point is seen whole and redacted, never cut into a fragment the rules no
+# longer recognise. Bounding the window keeps the cost proportional to what is
+# kept, not to a 100 KB tool dump.
+_SCRUB_CLIP_MARGIN = 4096
 
 
 # ---------------------------------------------------------------------------
@@ -1994,6 +2002,19 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 "env_var": "YANTRIKDB_AUTO_RECALL_DEADLINE_MS",
             },
             {
+                "key": "scrub_hex_mode",
+                "description": (
+                    "Secrets (tokens, keys, passwords, credentials in URLs) are "
+                    "replaced by [REDACTED:<kind>] before anything is stored; "
+                    "this cannot be turned off. This setting only decides long "
+                    "hex strings: 'cue' (default) keeps one next to a hash cue "
+                    "such as 'commit' or 'sha256:' and redacts the rest; "
+                    "'strict' redacts all of them, commit SHAs included."
+                ),
+                "default": "cue",
+                "env_var": "YANTRIKDB_SCRUB_HEX_MODE",
+            },
+            {
                 "key": "constitution_path",
                 "description": (
                     "STANDING RULES you want obeyed every turn — 'never run "
@@ -2833,8 +2854,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
         block = ""
         error = False
         try:
-            block = self._build_recall_block(box["query"])
+            # The query is the user's message, and the engine keeps recall
+            # queries (the knowledge-gap demand log): it is a write too.
+            query, _ = self._scrub(box["query"])
+            block = self._build_recall_block(query)
             self._record_success()
+        except ScrubError as e:
+            error = True
+            self._note_scrub_error("auto_recall.query", e)
         except YantrikDBClientError as e:
             error = True
             logger.debug("YantrikDB auto-recall rejected: %s", e)
@@ -3077,10 +3104,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
             if cfg.sync_user_messages and _live():
                 with self._write_span("sync.user") as note:
                     try:
+                        clean, _ = self._scrub(text)
                         resp = client.remember(
-                            text,
+                            clean,
                             namespace=namespace,
-                            importance=_estimate_importance(text),
+                            importance=_estimate_importance(clean),
                             metadata={
                                 "session_id": snapshot_sid,
                                 "role": "user",
@@ -3090,6 +3118,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         )
                         self._record_success()
                         note("persisted", resp=resp)
+                    except ScrubError as e:
+                        self._note_scrub_error("sync.user", e, note)
                     except YantrikDBAuthError as e:
                         # 401/403: the request was refused, no row exists.
                         note("failed", _http_reason(e))
@@ -3181,10 +3211,15 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 continue
             with self._write_span("sync.buffer") as note:
                 try:
+                    clean, _ = self._scrub(content)
                     self._client.record_turn(
-                        role, content, namespace=namespace, max_turns=max_turns,
+                        role, clean, namespace=namespace, max_turns=max_turns,
                     )
                     note("persisted")
+                except ScrubError as e:
+                    # Fail closed for this turn only; the other role is
+                    # scrubbed on its own and may still be written.
+                    self._note_scrub_error("sync.buffer", e, note)
                 except AttributeError as e:
                     # Raised from inside a method that exists: a defect in that path,
                     # not a missing capability.
@@ -3233,6 +3268,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
     ) -> None:
         """Run the extractor over ``text`` and write candidates."""
         if self._client is None or self._config is None:
+            return
+        # Scrub BEFORE extraction: the url/email/possession patterns copy spans
+        # of the turn verbatim, so a credential in a URL would otherwise become
+        # a candidate of its own.
+        try:
+            text, _ = self._scrub(text)
+        except ScrubError as e:
+            self._note_scrub_error("sync.extract", e)
             return
         from . import extractor as _ext
         try:
@@ -3452,10 +3495,41 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._record_success()
         return json.dumps(resp)
 
+    def _scrub_tool_fields(
+        self, tool: str, args: dict[str, Any], fields: tuple[str, ...],
+    ) -> tuple[dict[str, Any], int] | str:
+        """Scrub the free-text ``fields`` of a tool call (#160).
+
+        Returns ``(args with those fields scrubbed, values redacted)``, or a tool
+        error string when the scrubber failed: then nothing may be written, and
+        ``tool.<name>|failed|scrub-error`` is counted. Non-string values are left
+        to the tool's own validation.
+        """
+        out = dict(args)
+        redacted = 0
+        try:
+            for field in fields:
+                value = out.get(field)
+                if isinstance(value, str) and value:
+                    out[field], n = self._scrub(value)
+                    redacted += n
+        except ScrubError as e:
+            self._note_scrub_error(f"tool.{tool.removeprefix('yantrikdb_')}", e)
+            return tool_error(
+                "The text could not be checked for secrets, so nothing was "
+                "stored or run. Retry; if it repeats, report it.",
+                tool=tool,
+            )
+        return out, redacted
+
     def _do_remember(self, args: dict[str, Any]) -> str:
         text = (args.get("text") or "").strip()
         if not text:
             return tool_error("Missing required parameter: text")
+        scrubbed = self._scrub_tool_fields("yantrikdb_remember", {"text": text}, ("text",))
+        if isinstance(scrubbed, str):
+            return scrubbed
+        text, redacted = scrubbed[0]["text"], scrubbed[1]
         importance = _coerce_float(args.get("importance"), default=0.6)
         idempotency_key = (args.get("idempotency_key") or "").strip() or None
         supersedes_rid = (args.get("supersedes_rid") or "").strip() or None
@@ -3510,7 +3584,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     shared_ns, e,
                 )
         self._record_success()
-        return json.dumps({"rid": resp.get("rid"), "stored": True})
+        # The count only, never the values: the model learns that something
+        # was withheld and can tell the user, without the secret re-entering
+        # the transcript from here.
+        return json.dumps({"rid": resp.get("rid"), "stored": True, "redacted": redacted})
 
     def _shared_brain_namespace(self) -> str:
         """Resolved shared-brain namespace; empty string when opted out."""
@@ -3540,6 +3617,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
         query = (args.get("query") or "").strip()
         if not query:
             return tool_error("Missing required parameter: query")
+        # The engine keeps recall queries (the knowledge-gap demand log) and the
+        # feedback labels below store the query too. The store holds scrubbed
+        # text only, so a raw secret in a query could not match it anyway.
+        scrubbed = self._scrub_tool_fields("yantrikdb_recall", {"query": query}, ("query",))
+        if isinstance(scrubbed, str):
+            return scrubbed
+        query = scrubbed[0]["query"]
         default_top_k = self._config.top_k if self._config else 10
         top_k = min(_coerce_int(args.get("top_k"), default_top_k), 50)
         # v0.5 Wave B: candidates land with source="extracted" and
@@ -3782,6 +3866,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
             # The engine rejects an empty reason too; failing here saves a
             # round-trip and gives the model a message it can act on.
             return tool_error("Missing required parameter: reason (non-empty)")
+        # The new text replaces the record; the reason is kept in its revision.
+        scrubbed = self._scrub_tool_fields(
+            "yantrikdb_correct", {**args, "reason": reason}, ("new_text", "reason"),
+        )
+        if isinstance(scrubbed, str):
+            return scrubbed
+        args, redacted = scrubbed
+        reason = args["reason"]
         resp = self._require_client().correct(
             rid,
             reason,
@@ -3797,6 +3889,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 "rid": resp.get("corrected_rid", rid),
                 "revision_num": resp.get("revision_num"),
                 "original_tombstoned": bool(resp.get("original_tombstoned", False)),
+                "redacted": redacted,
             },
             ensure_ascii=False,
         )
@@ -3879,6 +3972,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return tool_error("strategy='keep_winner' requires winner_rid")
         if strategy == "merge" and not args.get("new_text"):
             return tool_error("strategy='merge' requires new_text")
+        scrubbed = self._scrub_tool_fields(
+            "yantrikdb_resolve_conflict", args, ("new_text", "resolution_note"),
+        )
+        if isinstance(scrubbed, str):
+            return scrubbed
+        args, redacted = scrubbed
 
         resp = self._require_client().resolve_conflict(
             conflict_id,
@@ -3892,6 +3991,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
             "conflict_id": resp.get("conflict_id", conflict_id),
             "strategy": resp.get("strategy", strategy),
             "resolved": True,
+            "redacted": redacted,
         })
 
     def _do_relate(self, args: dict[str, Any]) -> str:
@@ -4652,6 +4752,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         "Missing required parameter: title",
                         tool="yantrikdb_tasks",
                     )
+                scrubbed = self._scrub_tool_fields(
+                    "yantrikdb_tasks", {"title": title}, ("title",),
+                )
+                if isinstance(scrubbed, str):
+                    return scrubbed
+                title = scrubbed[0]["title"]
                 priority = (args.get("priority") or "medium").strip().lower()
                 resp = client.task_add(
                     title, namespace=namespace, priority=priority,
@@ -4780,6 +4886,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return tool_error(
                 "Missing required parameters: skill_id, body, skill_type, applies_to"
             )
+        # The body is free text; skill_id, skill_type and applies_to are
+        # validated identifiers and stay as given.
+        scrubbed = self._scrub_tool_fields("yantrikdb_skill_define", {"body": body}, ("body",))
+        if isinstance(scrubbed, str):
+            return scrubbed
+        body = scrubbed[0]["body"]
         resp = self._require_client().skill_define(
             skill_id=skill_id,
             body=body,
@@ -5656,6 +5768,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
             query = query.strip()
             if not query:
                 continue
+            # Gap queries come from the engine's demand log, i.e. from recall
+            # queries; ours are scrubbed before they get there, but a store
+            # written by an older plugin or another client may hold raw ones.
+            try:
+                query, _ = self._scrub(query)
+            except ScrubError as e:
+                self._note_scrub_error("gap_task", e)
+                continue
             title = f"Resolve knowledge gap: {query}"
             if title.lower() in existing:
                 continue
@@ -5790,7 +5910,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
             if isinstance(m, dict) and m.get("role") in {"user", "assistant"}
         ]
         if middle and (self._config is None or self._config.compression_gist):
-            gist = self._compose_compression_gist(middle)
+            try:
+                gist = self._compose_compression_gist(middle)
+            except ScrubError as e:
+                gist = ""
+                self._note_scrub_error("compress.gist", e)
             if gist:
                 try:
                     self._client.remember(
@@ -5813,9 +5937,16 @@ class YantrikDBMemoryProvider(MemoryProvider):
 
         if not tail:
             return ""
+        # The engine keeps recall queries (the knowledge-gap demand log), and
+        # this one is raw conversation, tool output included: scrub, then clip.
+        try:
+            query = self._scrub_clip(tail, 2000)
+        except ScrubError as e:
+            self._note_scrub_error("compress.query", e)
+            return ""
         try:
             resp = self._client.recall(
-                tail[:2000], namespace=self._namespace, top_k=8,
+                query, namespace=self._namespace, top_k=8,
             )
             block = _format_recall_block(resp.get("results", []), limit=8)
             if not block:
@@ -5845,8 +5976,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
         )
         if not first_user:
             return ""
-        intent = (first_user or "").strip().replace("\n", " ")[:200]
-        outcome = (last_assistant or "").strip().replace("\n", " ")[:200]
+        # Scrub before the 200-character clip (#160); raises ScrubError, which
+        # the caller turns into "no gist".
+        intent = self._scrub_clip((first_user or "").strip(), 200).replace("\n", " ")
+        outcome = self._scrub_clip((last_assistant or "").strip(), 200).replace("\n", " ")
         n = len(middle)
         if outcome:
             return (
@@ -6095,10 +6228,6 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return
 
         cap = self._config.delegation_max_len
-        text = (
-            f"Delegated task: {truncate_text(task, cap)}\n"
-            f"Result: {truncate_text(result, cap)}"
-        )
         client = self._client
         namespace = self._namespace
         session_id = self._session_id
@@ -6114,6 +6243,16 @@ class YantrikDBMemoryProvider(MemoryProvider):
         def _run() -> None:
             with self._write_span("delegation") as note:
                 try:
+                    # Scrub, then clip (#160), on this worker rather than the
+                    # caller's thread. A sub-agent's result is tool output:
+                    # the likeliest place for a pasted credential.
+                    # One character past the cap, so truncate_text still sees
+                    # an over-long field and adds its marker.
+                    keep = cap + 1 if cap > 0 else 0
+                    text = (
+                        f"Delegated task: {truncate_text(self._scrub_clip(task, keep), cap)}\n"
+                        f"Result: {truncate_text(self._scrub_clip(result, keep), cap)}"
+                    )
                     resp = client.remember(
                         text,
                         namespace=namespace,
@@ -6124,6 +6263,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     )
                     self._record_success()
                     note("persisted", resp=resp)
+                except ScrubError as e:
+                    self._note_scrub_error("delegation", e, note)
                 except YantrikDBAuthError as e:
                     note("failed", _http_reason(e))
                     logger.debug("YantrikDB on_delegation unauthorized: %s", e)
@@ -6169,9 +6310,16 @@ class YantrikDBMemoryProvider(MemoryProvider):
         domain = "user" if target == "user" else "work"
 
         def _run() -> None:
+            # MEMORY.md / USER.md lines are written by the model from the
+            # conversation, so they are scrubbed like any captured text.
+            try:
+                clean, _ = self._scrub(text)
+            except ScrubError as e:
+                self._note_scrub_error("memory_md", e)
+                return
             try:
                 client.remember(
-                    text,
+                    clean,
                     namespace=namespace,
                     importance=0.7,
                     domain=domain,
@@ -6211,6 +6359,46 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 "plugin` to avoid the package-name collision (issue #50).",
                 reason,
             )
+
+    # -- Secret scrubbing (#160) -------------------------------------------
+    #
+    # Every write of text the plugin did not get from an operator setting goes
+    # through _scrub() first: scrub -> (later: receipts) -> clip -> embed -> store.
+    # There is no switch that turns it off. It fails closed: on ScrubError the
+    # caller writes nothing and counts ``<path>|failed|scrub-error``.
+
+    def _scrub_hex_mode(self) -> str:
+        mode = self._config.scrub_hex_mode if self._config is not None else "cue"
+        # The config parser already normalises; this guards a value set at
+        # runtime. Unknown reads as strict, as there.
+        return mode if mode in HEX_MODES else "strict"
+
+    def _scrub(self, text: str) -> tuple[str, int]:
+        """Scrubbed text and the number of values redacted. Raises ``ScrubError``."""
+        clean, findings = scrub_or_raise(text, hex_mode=self._scrub_hex_mode())
+        return clean, len(findings)
+
+    def _scrub_clip(self, text: str, keep: int) -> str:
+        """Scrub, then clip to ``keep`` characters. Raises ``ScrubError``.
+
+        Reads ``_SCRUB_CLIP_MARGIN`` past the clip point so a secret straddling
+        it is redacted whole (see the constant). ``keep <= 0`` means no clip.
+        """
+        if keep <= 0:
+            return self._scrub(text)[0]
+        clean, _ = self._scrub(text[: keep + _SCRUB_CLIP_MARGIN])
+        return clean[:keep]
+
+    def _note_scrub_error(self, path: str, err: ScrubError, note: Any = None) -> None:
+        """Count a fail-closed scrub. ``note`` is the write span's, when there is one.
+
+        The ScrubError message names the failure, never the text.
+        """
+        if note is not None:
+            note("failed", "scrub-error")
+        else:
+            self._note_write(path, "failed", "scrub-error", settles=False)
+        logger.warning("YantrikDB %s write skipped, nothing stored: %s", path, err)
 
     # -- Circuit breaker --------------------------------------------------
 
