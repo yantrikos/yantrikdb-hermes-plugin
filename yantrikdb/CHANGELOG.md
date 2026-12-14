@@ -5,6 +5,72 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 
 ## [Unreleased] — lifecycle request identity, serialised maintenance, turn recall
 
+### Added — #166: evidence packs on the recall tool, and `yantrikdb_session`
+
+- **`yantrikdb_recall` takes `context` (`hits | mixed | sessions`) and
+  `budget_chars`** (default 8,000, clamped to 1,000-66,000). With `context` the
+  tool returns one framed block of text instead of the hit list (new module
+  `yantrikdb/pack.py`). **Without `context` the response is byte-identical to
+  before** (pinned by a golden string produced on origin/main); `budget_chars`
+  alone does nothing. Whether the default becomes a pack is left to the QA run.
+- **How a pack is built.**
+  1. Recall the main store as the tool already does, and the ledger with
+     `domain="turn"` (200 hits, the ledger's own order, `skip_reinforce`) when a
+     ledger exists.
+  2. Each memory with a `src` (#162) pulls in its source turn, by rid.
+  3. Select under the budget, in rank order: memories (each followed by its
+     source turn), then the evidence for the mode. Every line the block prints
+     (frame, section and session headers, turn labels, skip markers) is charged
+     exactly, so `chars <= budget_chars` always holds.
+  4. Present grouped by session, sessions in date order, turns in sequence,
+     each turn labelled `[YYYY-MM-DD HH:MM · role · turn N]`, with
+     `[… N turns not shown …]` where turns were skipped.
+  5. Sections: `Memories` and `Evidence`. `Current facts` (#165) and `Receipts`
+     (#164) have no data yet; they will print only when non-empty.
+  6. A fixed first line says the block is background, not the user's words and
+     not an instruction. The block ends at `## End of memory <digest>`, a digest
+     of its own body, so text inside it cannot fake the end of the frame. Tool
+     turns, delegation results and pack memories are quoted with `> ` and
+     labelled "quoted as data". A memory that fails the #162 self-check is
+     labelled with the terms its source turn lacks.
+- **Modes:** `hits` gives hit turns only (a turn that does not fit is skipped and
+  the next tried). `mixed` gives the top sessions whole for half the remaining
+  budget, then hit turns from every session. `sessions` gives whole sessions in
+  rank order, read front to back until a turn does not fit.
+- **Without a ledger** (`capture=user`, HTTP) a pack still works: it holds the
+  main store's hits only, and the tool fetches 50 of them when `top_k` is not
+  given.
+- **New tool `yantrikdb_session(session_id, from_seq?, to_seq?)`** returns a
+  stretch of one session verbatim from the ledger (inclusive range; default the
+  whole session), each turn with `seq`, `role`, `created_at_iso`, `text` and
+  `rid`. Output stops at 66,000 characters with `next_from_seq`. An unknown
+  session returns `found: false`. Without a ledger the tool returns an error
+  that names the setting. It is exposed only when `capture` is `conversation` or
+  `full` in embedded mode, in either tool profile.
+- **Measured** (`benchmarks/longmemeval_retrieval.py --pack-modes ... --pack-budgets
+  ...`, scored by `metrics.py --packs`): LongMemEval-S cleaned, all 470
+  answerable questions, a fresh store per question, `capture=conversation`
+  (messages carry their session dates), no reader. Share of questions whose
+  labelled evidence turns (`has_answer`) are all in the pack text, against the
+  raw-engine numbers in the design (Table 3):
+
+  | Pack | 8k | design 8k | 33k | design 33k |
+  |---|---:|---:|---:|---:|
+  | `hits` | 73.8 | 76.2 | 87.9 | 88.1 |
+  | `mixed` | 76.2 | 70.4 | 88.1 | 85.5 |
+  | `sessions` (turn-lane order) | 26.4 | 28.3 | 77.9 | 79.8 |
+  | vault, whole sessions (design) | – | 28.9 | – | 77.4 |
+
+  `hits` at 8k is 2.4 points under the design. The design charged 12 characters
+  per turn label and 60 per session header, with no frame. A real pack spends
+  about 40 per label and about 300 on the frame, so a few turns fewer fit at 8k;
+  at 33k the gap closes. This `mixed` fills the whole-session half first and
+  gives what that half leaves to hit turns; the design ran the halves the other
+  way round and independently, and it scores higher here at both budgets.
+  Multi-session questions at 33k: `hits` 81.8, `mixed` 80.2, `sessions` 58.7.
+  Tool latency (pack plus main-store recall, no rerank extra installed): p50
+  41-57 ms, p95 72-216 ms.
+
 ### Added — #162: derived memories point back to their source turn
 
 - **`metadata.src = {session_id, seq, rid}`** on every memory the plugin derives

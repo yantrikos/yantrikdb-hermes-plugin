@@ -4,6 +4,7 @@
   python -I metrics.py --block prefetch_ranked_rid out*.jsonl   # one prefetch block column
   python -I metrics.py --sweep out*.jsonl                       # rows written with --sweep-*
   python -I metrics.py --ranked ledger_ranked out*.jsonl        # another ranked column
+  python -I metrics.py --packs out*.jsonl                       # evidence-pack coverage
 
 A block is scored as a set, not a ranking: non-empty share over every question (memory
 always exists), and the share of non-abstention questions whose block holds any / all
@@ -50,6 +51,26 @@ def block_score(rows, column, nonempty=None):
         out["any_gold"] = 100 * sum(bool(set(r["gold"]) & set(r[column])) for r in answerable) / len(answerable)
         out["all_gold"] = 100 * sum(set(r["gold"]) <= set(r[column]) for r in answerable) / len(answerable)
     return {k: round(v, 1) if isinstance(v, float) else v for k, v in out.items()}
+
+
+def pack_main(rows):
+    """All-evidence % per pack (mode@budget), answerable questions with evidence turns."""
+    rows = [r for r in rows if not r["qid"].endswith("_abs") and r.get("pack")]
+    keys = sorted({k for r in rows for k in r["pack"]},
+                  key=lambda k: (int(k.split("@")[1]), k.split("@")[0]))
+    by_type = sorted({r["type"] for r in rows})
+    for key in keys:
+        cells = [r for r in rows if key in r["pack"] and r["pack"][key]["n_ev"] > 0]
+        if not cells:
+            continue
+        all_ev = 100 * sum(r["pack"][key]["all"] for r in cells) / len(cells)
+        mean = 100 * sum(r["pack"][key]["n_in"] / r["pack"][key]["n_ev"] for r in cells) / len(cells)
+        chars = sorted(r["pack"][key]["chars"] for r in cells)
+        types = " ".join(
+            f"{t[:12]}:{100 * sum(r['pack'][key]['all'] for r in cells if r['type'] == t) / max(1, sum(r['type'] == t for r in cells)):.1f}"
+            for t in by_type)
+        print(f"{key:16s} n={len(cells)} all-evidence {all_ev:5.1f}%  mean turns {mean:5.1f}%  "
+              f"chars p50 {chars[len(chars) // 2]}  || {types}")
 
 
 def _pct(values, q):
@@ -99,6 +120,9 @@ def main():
         return
     if args and args[0] == "--block":
         block_main(load(args[2:]), args[1])
+        return
+    if args and args[0] == "--packs":
+        pack_main(load(args[1:]))
         return
     col = "ranked"
     if args and args[0] == "--ranked":  # e.g. --ranked ledger_ranked (#161 ledger lane)

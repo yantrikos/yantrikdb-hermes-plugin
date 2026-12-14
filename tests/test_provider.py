@@ -274,6 +274,7 @@ EXPECTED_TOOL_NAMES = {
     "yantrikdb_hygiene",
     "yantrikdb_knowledge_gaps",
     "yantrikdb_recent_turns",
+    "yantrikdb_session",
     "yantrikdb_tasks",
     "yantrikdb_packs",
     "yantrikdb_fleet",
@@ -288,6 +289,9 @@ class TestToolSchemas:
         monkeypatch.setenv("YANTRIKDB_SKILLS_ENABLED", "true")
         monkeypatch.setenv("YANTRIKDB_PACKS_ENABLED", "true")
         monkeypatch.setenv("YANTRIKDB_FLEET_VIEW", "true")
+        # The session reader follows `capture`, and the ledger is embedded-only.
+        monkeypatch.setenv("YANTRIKDB_CAPTURE", "conversation")
+        monkeypatch.setenv("YANTRIKDB_MODE", "embedded")
         provider._config = None  # force re-read from env
         names = {s["name"] for s in provider.get_tool_schemas()}
         assert names == EXPECTED_TOOL_NAMES
@@ -317,6 +321,7 @@ class TestToolSchemas:
         assert names == EXPECTED_TOOL_NAMES - {
             "yantrikdb_skill_search", "yantrikdb_skill_define",
             "yantrikdb_skill_outcome", "yantrikdb_packs", "yantrikdb_fleet",
+            "yantrikdb_session",  # follows `capture` (needs a ledger)
         }
         # Set equality above is the real guard: it forbids both a missing and
         # an unexpected tool. A hardcoded count on top of it only adds a
