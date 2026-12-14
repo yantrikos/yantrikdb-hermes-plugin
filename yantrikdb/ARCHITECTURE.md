@@ -69,7 +69,8 @@ The effective namespace at initialize time is `base:agent_workspace:agent_identi
 
 Three long-lived daemon threads may be active:
 
-- **Prefetch thread** — kicked off by `queue_prefetch()`, calls `recall()`, stores the block for the next turn. Joined with a 3 s timeout before `prefetch()` returns.
+- **Auto-recall worker** — `prefetch()` recalls for the current turn's message on one bounded worker and waits at most `auto_recall_deadline_ms` (250 ms). A miss returns no block and is counted (`yantrikdb_stats.auto_recall`); a late result is discarded. While a recall from an earlier miss is still inside the engine, later turns get no block rather than a second thread.
+- **Prefetch thread** — kicked off by `queue_prefetch()`, polls `skill_search()` and conflicts for the next turn's system prompt. It no longer recalls memories.
 - **Sync thread** — kicked off by `sync_turn()`, persists the user message in the background.
 - **Memory-write mirror thread** — spawned per `on_memory_write(add, …)` call to mirror built-in MEMORY.md additions.
 
