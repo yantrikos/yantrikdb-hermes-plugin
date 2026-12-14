@@ -3,6 +3,7 @@
   python -I metrics.py out1.jsonl [out2.jsonl ...]
   python -I metrics.py --block prefetch_ranked_rid out*.jsonl   # one prefetch block column
   python -I metrics.py --sweep out*.jsonl                       # rows written with --sweep-*
+  python -I metrics.py --ranked ledger_ranked out*.jsonl        # another ranked column
 
 A block is scored as a set, not a ranking: non-empty share over every question (memory
 always exists), and the share of non-abstention questions whose block holds any / all
@@ -99,7 +100,12 @@ def main():
     if args and args[0] == "--block":
         block_main(load(args[2:]), args[1])
         return
+    col = "ranked"
+    if args and args[0] == "--ranked":  # e.g. --ranked ledger_ranked (#161 ledger lane)
+        col, args = args[1], args[2:]
     rows = [r for r in load(args) if not r["qid"].endswith("_abs")]
+    for r in rows:
+        r["ranked"] = r.get(col) or []
     print(f"n={len(rows)} (non-abstention)")
     print("overall", score(rows))
     by = defaultdict(list)

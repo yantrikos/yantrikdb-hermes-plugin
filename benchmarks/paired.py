@@ -1,6 +1,7 @@
 """Paired comparison of two arms on the same questions: wins/losses and exact two-sided McNemar p.
 
   python -I paired.py <armA_glob_prefix> <armB_glob_prefix>     e.g. out/full_both out/full_vault
+  python -I paired.py A B --b-col ledger_ranked     score arm B from another ranked column
 """
 import glob
 import json
@@ -9,7 +10,7 @@ from collections import defaultdict
 from math import comb
 
 
-def load(prefix):
+def load(prefix, col="ranked"):
     rows = {}
     for p in glob.glob(prefix + "_*.jsonl"):
         with open(p, encoding="utf-8") as fh:
@@ -18,6 +19,7 @@ def load(prefix):
             if line.strip():
                 r = json.loads(line)
                 if not r["qid"].endswith("_abs"):
+                    r["ranked"] = r.get(col) or []
                     rows[r["qid"]] = r
     return rows
 
@@ -36,7 +38,15 @@ def mcnemar(b, c):
 
 
 def main():
-    a, b = load(sys.argv[1]), load(sys.argv[2])
+    args = sys.argv[1:]
+    cols = {"--a-col": "ranked", "--b-col": "ranked"}
+    for flag in cols:
+        if flag in args:
+            i = args.index(flag)
+            cols[flag] = args[i + 1]
+            del args[i:i + 2]
+    sys.argv[1:] = args
+    a, b = load(sys.argv[1], cols["--a-col"]), load(sys.argv[2], cols["--b-col"])
     qids = sorted(set(a) & set(b))
     groups = defaultdict(list)
     for q in qids:
