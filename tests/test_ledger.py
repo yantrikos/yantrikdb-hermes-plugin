@@ -479,3 +479,65 @@ def test_capture_settings_parse(provider_module, client_module):
     assert limits == {"user": 100, "assistant": 12000, "tool": 7, "delegate": 12000}
     assert L.parse_capture_limits({"assistant": 50})["delegate"] == 50
     assert L.default_ledger_path("/data/yantrikdb-memory.db").replace("\\", "/") == "/data/yantrikdb-ledger.db"
+
+
+# --- hosts that pass one turn per call, without message_uid (0.35.1) --------------
+
+_SLICES = [
+    ("which database does the billing service use", "Billing runs on Postgres 16."),
+    ("who approved PR 418", "PR 418 was approved by Dana."),
+    ("what is the staging host", "Staging is kestrel-7 in rack 4."),
+]
+
+
+def _slice(user: str, asst: str) -> list[dict[str, Any]]:
+    return [{"role": "user", "content": user}, {"role": "assistant", "content": asst}]
+
+
+@_needs_engine
+def test_uidless_one_turn_slices_all_reach_the_ledger_and_the_main_store(make_provider):
+    """The bake-off replay shape: each turn its own [user, assistant] slice, no uids.
+
+    0.35.0 keyed a uid-less message by (session, position, role), so every user turn
+    sat at position 0 under one key and only the first exchange reached the ledger;
+    a 0.35.1 candidate that skipped "replayed" user turns by that key then kept only
+    the first user turn in the main store (the replay harness found 0/73 later turns).
+    """
+    p = make_provider(capture="conversation", extraction_enabled=False)
+    for user, asst in _SLICES:
+        _turn(p, _slice(user, asst))
+    turns = p._ledger.session_turns("S1")
+    assert [t["text"] for t in turns if t["metadata"]["role"] == "user"] == [u for u, _ in _SLICES]
+    assert [t["text"] for t in turns if t["metadata"]["role"] == "assistant"] == [a for _, a in _SLICES]
+    rows = p._client.recall("database approved staging host", namespace=p._namespace, top_k=20,
+                            skip_reinforce=True).get("results") or []
+    main_users = {r["text"] for r in rows if (r.get("metadata") or {}).get("role") == "user"}
+    assert main_users == {u for u, _ in _SLICES}
+    # Every main-store user row points at its own ledger turn.
+    by_text = {t["text"]: t["rid"] for t in turns}
+    for r in rows:
+        md = r.get("metadata") or {}
+        if md.get("role") == "user":
+            assert (md.get("src") or {}).get("rid") == by_text[r["text"]]
+
+
+@_needs_engine
+def test_a_replayed_uidless_slice_is_not_captured_twice(make_provider):
+    p = make_provider(capture="conversation", extraction_enabled=False)
+    user, asst = _SLICES[0]
+    _turn(p, _slice(user, asst))
+    _turn(p, _slice(user, asst))
+    assert [t["metadata"]["role"] for t in p._ledger.session_turns("S1")] == ["user", "assistant"]
+
+
+@_needs_engine
+def test_identical_uidless_user_turns_each_reach_the_main_store(make_provider):
+    """Two separate "yes" turns sent as one-turn slices without uids share a ledger key
+    (only a uid tells them apart), but the main store still gets both: a turn is
+    skipped there only when the ledger holds it under the host's message_uid."""
+    p = make_provider(capture="conversation", extraction_enabled=False)
+    _turn(p, _slice("yes", "Deploying the parser fix now."))
+    _turn(p, _slice("yes", "Rolling back the cache change now."))
+    rows = p._client.list_records(namespace=p._namespace, limit=50).get("records") or []
+    yes_rows = [r for r in rows if (r.get("metadata") or {}).get("role") == "user" and r.get("text") == "yes"]
+    assert len(yes_rows) == 2

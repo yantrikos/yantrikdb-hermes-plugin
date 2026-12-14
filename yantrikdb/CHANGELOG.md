@@ -18,7 +18,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   86/100 against 0/100. The user turn is now stored in the main store at every
   level but `off`, as at `user`, and with a ledger it carries
   `metadata.src` pointing at its ledger record, so `forget_session` also removes
-  it. Nothing else changes at `user`.
+  it. A user turn is skipped there only when the ledger already holds it under
+  the host's `message_uid`, so a replayed turn is not written twice. Nothing else
+  changes at `user`.
+- **The ledger no longer loses turns from hosts that send one turn per call
+  without `message_uid`.** Without a uid, a message was keyed by (session,
+  position in the slice, role), so every turn of a one-turn slice sat at
+  position 0 under the same key, and only a session's first exchange reached the
+  ledger before session end. The key now also hashes the message's content: turns
+  are told apart and a replay of the same slice still deduplicates. Identical text
+  at the same position of one session (two separate "yes" turns sent without
+  uids) still shares a key in the ledger; only a uid can tell those apart. The
+  main store keeps both.
 
 ## [0.35.0] — 2026-12-14 — engine 0.29.x, turn recall, secret scrubber, conversation ledger, rerank, provenance, evidence packs
 

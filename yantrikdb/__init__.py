@@ -3600,10 +3600,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
             # they must exist before the derived writes.
             user_src: dict[str, Any] | None = None
             prior_src = self._prior_assistant_src.get(snapshot_sid)
-            # A user message the ledger already holds is a replay of a turn already
-            # written: the main-store write below is skipped for it (0.35.1).
+            # A user message the ledger already holds under the host's message_uid is
+            # a replay of a turn already written: the main-store write below is
+            # skipped for it. Only a uid is an identity; without one the turn is
+            # written, exactly as at capture=user (0.35.1).
             user_replayed = bool(
-                ledger is not None and self._ledger_source(ledger, snapshot_sid, user_key))
+                ledger is not None and user_key and user_key.startswith("uid:")
+                and self._ledger_source(ledger, snapshot_sid, user_key))
             if ledger is not None:
                 if ledger_msgs and _live():
                     self._ledger_capture(ledger, snapshot_sid, ledger_msgs, guard=_live)

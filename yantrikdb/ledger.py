@@ -248,11 +248,25 @@ def _session_fact_key(session_id: str) -> str:
 
 
 def message_key(session_id: str, pos: int, msg: dict[str, Any]) -> str:
-    """Idempotency key: the host's ``message_uid``, else a hash of (session, position, role)."""
+    """Idempotency key: the host's ``message_uid``, else a hash of (session, position,
+    role, content).
+
+    Without a uid, position alone is not an identity: a host that passes each turn as
+    its own slice puts every user message at position 0, and 0.35.0 keyed them all
+    alike, so only a session's first exchange reached the ledger until session end.
+    The content hash tells those turns apart while a replay of the same slice still
+    deduplicates. Identical text at the same position of the same session (two
+    separate "yes" turns sent as one-turn slices) still collides; only a uid can
+    tell those apart.
+    """
     uid = msg.get("message_uid")
     if isinstance(uid, str) and uid:
         return f"uid:{uid}"
-    raw = f"{session_id}\x1f{pos}\x1f{msg.get('role')}"
+    content = msg.get("content")
+    if not isinstance(content, str):
+        content = json.dumps(content, sort_keys=True, ensure_ascii=False, default=str)
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    raw = f"{session_id}\x1f{pos}\x1f{msg.get('role')}\x1f{digest}"
     return "pos:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
