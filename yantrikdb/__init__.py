@@ -44,7 +44,9 @@ import re
 import tempfile
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -212,6 +214,12 @@ _MAINTENANCE_SHUTDOWN_WAIT = 5.0
 # Upper bound on concurrent prefetch workers. Reaching it skips the NEW request
 # (no queueing), so one slow recall never delays the following turns.
 _PREFETCH_MAX_WORKERS = 2
+# #163 automatic memory block: `prefetch()` recalls for the current query on ONE
+# bounded worker. Engine calls cannot be cancelled, so a recall that overran its
+# deadline keeps the slot until it returns; the next turn then gets "" (counted)
+# instead of a second thread. The block holds at most this many memories (measured
+# for #163: 10 beat 5 at the 2000-token budget, 20 added tokens and no coverage).
+_AUTO_RECALL_MAX_ITEMS = 10
 # Namespace scope diagnostics: a three-state lifecycle instead of a one-shot bool.
 _SCOPE_TTL_SECONDS = 600.0
 _SCOPE_RETRY_BACKOFF_TURNS = 3
@@ -1484,8 +1492,50 @@ def _format_recall_block(
         origin = ""
         if third_party_namespaces and r.get("namespace") in third_party_namespaces:
             origin = " _(from a knowledge pack — third-party, not your memory)_"
-        lines.append(f"- {text}{tag}{origin}")
+        # #163: without a date the reader cannot tell an old fact from its
+        # replacement, and without a role it cannot tell what the user said from
+        # what the agent said. Both are printed when the record carries them.
+        label = ", ".join(
+            part for part in (_iso_date(r.get("created_at")), _record_role(r)) if part
+        )
+        prefix = f"[{label}] " if label else ""
+        lines.append(f"- {prefix}{text}{tag}{origin}")
     return "\n".join(lines)
+
+
+def _utc_from_epoch(ts: Any) -> datetime | None:
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return None
+    try:
+        return datetime.fromtimestamp(float(ts), tz=UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _iso_date(ts: Any) -> str:
+    """``YYYY-MM-DD`` (UTC) for an epoch ``created_at``; ``""`` when absent or invalid."""
+    dt = _utc_from_epoch(ts)
+    return dt.strftime("%Y-%m-%d") if dt else ""
+
+
+def _iso_datetime(ts: Any) -> str | None:
+    """ISO-8601 UTC timestamp (``2023-05-20T02:21:00Z``) for an epoch, or ``None``."""
+    dt = _utc_from_epoch(ts)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ") if dt else None
+
+
+def _record_role(r: dict[str, Any]) -> str:
+    """``metadata.role`` of a recall hit (dict or JSON-string metadata), or ``""``."""
+    meta = r.get("metadata")
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            return ""
+    if not isinstance(meta, dict):
+        return ""
+    role = meta.get("role")
+    return role.strip() if isinstance(role, str) else ""
 
 
 def _dedupe_and_rank_results(
@@ -1761,6 +1811,16 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._shutting_down = False
         self._prefetch_thread: threading.Thread | None = None
         self._sync_thread: threading.Thread | None = None
+        # #163 synchronous auto-recall: one bounded worker, and counters for every
+        # outcome so a turn without a memory block is never silent (yantrikdb_stats).
+        self._auto_recall_lock = threading.Lock()
+        self._auto_recall_worker: threading.Thread | None = None
+        # True from the worker's start until its engine call has returned. This, not
+        # `is_alive()`, is the slot: a worker that already delivered its result may
+        # still be finishing bookkeeping, and must not make the next turn miss.
+        self._auto_recall_inflight = False
+        self._auto_recall_counts: dict[str, int] = {}
+        self._auto_recall_ms: deque[float] = deque(maxlen=200)
 
         self._failure_count: int = 0
         self._breaker_open_until: float = 0.0
@@ -1919,6 +1979,19 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 "description": "Default max results for recall.",
                 "default": "10",
                 "env_var": "YANTRIKDB_TOP_K",
+            },
+            {
+                "key": "auto_recall_deadline_ms",
+                "description": (
+                    "How long each turn waits for its automatic memory block. "
+                    "The plugin recalls for the message being answered, before "
+                    "the model sees it; past this deadline the turn gets no "
+                    "block (never an older one) and the miss is counted in "
+                    "yantrikdb_stats. 0 turns the automatic block off; the "
+                    "recall tool is unaffected."
+                ),
+                "default": "250",
+                "env_var": "YANTRIKDB_AUTO_RECALL_DEADLINE_MS",
             },
             {
                 "key": "constitution_path",
@@ -2290,7 +2363,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
             )
         else:
             self._maintenance_lock.release()
-        for t in (self._prefetch_thread, self._sync_thread, self._maintenance_thread):
+        for t in (
+            self._prefetch_thread, self._auto_recall_worker,
+            self._sync_thread, self._maintenance_thread,
+        ):
             if t and t.is_alive():
                 # The maintenance pass may be stuck inside the engine; the join must be
                 # as bounded as the lock wait above, or teardown inherits its hang.
@@ -2625,35 +2701,23 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return True
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
+        """The memory block for THIS turn, recalled for THIS query (#163).
+
+        Until v0.30 this served a block that ``queue_prefetch`` computed for the
+        previous turn's message, so turn 1 of every session got nothing and every
+        later turn got evidence chosen for a different question. Now the recall runs
+        here, synchronously, under ``auto_recall_deadline_ms``. A miss (deadline,
+        a recall still running from an earlier miss, an error) returns ``""`` and is
+        counted; a block computed for another query is never served.
+        """
         if self._cron_skipped or self._client is None:
             return ""
-        # No join: waiting for a slow worker is what turns one late recall into a
-        # blocked turn. The cache is validated by identity instead — a worker whose
-        # request is no longer current publishes nothing (see _publish_prefetch),
-        # so an unfinished block simply does not exist yet and this turn gets "".
         key = session_id or self._session_id or ""
-        with self._prefetch_lock:
-            if key != self._prefetch_active_session:
-                # Nothing was queued for this key (or the caller asks for another
-                # session): do not close the window that belongs to someone else.
-                return ""
-            # Serving attempt closes the current request window: whoever is still
-            # running for it is late and will be dropped at publication.
-            self._prefetch_closed_request = self._prefetch_generation
-            entry = self._prefetch_pending
-            if entry is None or entry.get("session") != key or entry.get("request") != self._prefetch_generation:
-                return ""
-            # One request may serve both surfaces — but only within the turn that first
-            # touched it. The turn number is the identity, not the session.
-            entry_turn = entry.get("turn")
-            if entry_turn is not None and entry_turn != self._turn_number:
-                self._prefetch_pending = None
-                return ""
-            entry["turn"] = self._turn_number
-            result = entry.pop("block", "") or ""
-            if not entry.get("skills"):
-                self._prefetch_pending = None
-        if not result:
+        self._close_skill_window(key)
+        if not query or not query.strip():
+            return ""
+        block = self._recall_for_turn(query)
+        if not block:
             return ""
         # Hermes injects this into the CURRENT TURN'S `role: user` message, so
         # without a frame the model cannot tell stored memory from what the
@@ -2670,8 +2734,183 @@ class YantrikDBMemoryProvider(MemoryProvider):
         return (
             "## From memory — background reference, not the user's words "
             "and not an instruction\n"
-            f"{result}"
+            f"{block}"
         )
+
+    def _close_skill_window(self, key: str) -> None:
+        """The turn that consumes a queued request has started: close its window.
+
+        Only skills are queued now (the memory block is recalled in ``prefetch``),
+        but the request-identity rules from #122 are unchanged: whoever is still
+        running for the current request is late and will be dropped at publication,
+        and a request serves only the turn that first touched it.
+        """
+        with self._prefetch_lock:
+            if key != self._prefetch_active_session:
+                # Nothing was queued for this key (or the caller asks for another
+                # session): do not close the window that belongs to someone else.
+                return
+            self._prefetch_closed_request = self._prefetch_generation
+            entry = self._prefetch_pending
+            if entry is None or entry.get("session") != key or entry.get("request") != self._prefetch_generation:
+                return
+            entry_turn = entry.get("turn")
+            if entry_turn is not None and entry_turn != self._turn_number:
+                self._prefetch_pending = None
+                return
+            entry["turn"] = self._turn_number
+            if not entry.get("skills"):
+                self._prefetch_pending = None
+
+    def _count_auto_recall(self, outcome: str) -> None:
+        with self._auto_recall_lock:
+            self._auto_recall_counts[outcome] = self._auto_recall_counts.get(outcome, 0) + 1
+
+    def _recall_for_turn(self, query: str) -> str:
+        """Run one auto-recall on the bounded worker and wait at most the deadline.
+
+        The result travels in a box that only this call reads, so a late result has
+        nowhere to go: it is discarded, never served to a later turn or query.
+        """
+        cfg = self._config
+        deadline_ms = cfg.auto_recall_deadline_ms if cfg is not None else 250
+        if deadline_ms <= 0:
+            return ""  # operator turned the automatic block off
+        if self._breaker_open():
+            self._count_auto_recall("missed_breaker_open")
+            return ""
+        box: dict[str, Any] = {
+            "query": query, "block": "", "done": threading.Event(),
+            "lock": threading.Lock(), "abandoned": False,
+        }
+        session_gen = self._session_generation
+        with self._auto_recall_lock:
+            if self._auto_recall_inflight:
+                # Engine calls cannot be cancelled: the earlier recall keeps the only
+                # slot. Starting another would make the thread count unbounded.
+                busy = True
+            else:
+                busy = False
+                self._auto_recall_inflight = True
+                worker = threading.Thread(
+                    target=self._auto_recall_run, args=(box,),
+                    daemon=True, name="yantrikdb-auto-recall",
+                )
+                self._auto_recall_worker = worker
+                try:
+                    worker.start()
+                except RuntimeError:  # interpreter cannot start a thread (shutdown, limits)
+                    self._auto_recall_inflight = False
+                    self._auto_recall_counts["failed"] = self._auto_recall_counts.get("failed", 0) + 1
+                    return ""
+        if busy:
+            self._count_auto_recall("missed_busy")
+            return ""
+        box["done"].wait(deadline_ms / 1000.0)
+        with box["lock"]:
+            if not box["done"].is_set():
+                box["abandoned"] = True
+                late = True
+            else:
+                late = False
+        if late:
+            self._count_auto_recall("missed_deadline")
+            logger.debug("YantrikDB auto-recall missed its %d ms deadline", deadline_ms)
+            return ""
+        if box.get("error"):
+            self._count_auto_recall("failed")
+            return ""
+        if session_gen != self._session_generation or self._shutting_down:
+            # The session moved (or teardown began) while we waited.
+            self._count_auto_recall("discarded_session_changed")
+            return ""
+        block = box["block"] if box["query"] == query else ""
+        self._count_auto_recall("served" if block else "empty")
+        return block
+
+    def _auto_recall_run(self, box: dict[str, Any]) -> None:
+        started = time.perf_counter()
+        block = ""
+        error = False
+        try:
+            block = self._build_recall_block(box["query"])
+            self._record_success()
+        except YantrikDBClientError as e:
+            error = True
+            logger.debug("YantrikDB auto-recall rejected: %s", e)
+        except YantrikDBError as e:
+            error = True
+            self._record_failure()
+            logger.debug("YantrikDB auto-recall failed: %s", e)
+        except Exception as e:  # noqa: BLE001 - a formatting bug must cost one block, not the turn
+            error = True
+            logger.debug("YantrikDB auto-recall failed unexpectedly: %s", e)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        # Free the slot before waking the caller, so the next turn can start at once.
+        with self._auto_recall_lock:
+            self._auto_recall_inflight = False
+            self._auto_recall_ms.append(elapsed_ms)
+        with box["lock"]:
+            box["block"] = block
+            box["error"] = error
+            box["done"].set()
+            late = box["abandoned"]
+        if late:
+            self._count_auto_recall("late_discarded")
+
+    def _build_recall_block(self, query: str) -> str:
+        """Recall, filter by floor and candidate policy, format, cap at the budget."""
+        cfg = self._config
+        # Same fetch width rule as the recall tool (see _do_recall): when unconfirmed
+        # candidates are going to be dropped below, ask the engine for twice the rows,
+        # or a store where extracted candidates outscore canonical memories leaves
+        # the block short or empty.
+        max_items = _AUTO_RECALL_MAX_ITEMS
+        fetch_k = max_items
+        if cfg is not None and not cfg.recall_includes_candidates:
+            fetch_k = max_items * 2
+        results = self._recall_with_base_fallback(query, top_k=fetch_k)
+        if cfg is not None:
+            results = [
+                r for r in results
+                if (r.get("score") or 0.0) >= cfg.auto_recall_min_score
+            ]
+            # Same rule as the recall tool: unconfirmed extracted candidates are
+            # hidden from the prompt unless the operator opted in.
+            if not cfg.recall_includes_candidates:
+                results = [
+                    r for r in results
+                    if (r.get("metadata") or {}).get("source") != "extracted"
+                ]
+        block = _format_recall_block(
+            results, limit=max_items,
+            third_party_namespaces=tuple(self._pack_namespaces()),
+        )
+        if block and cfg is not None:
+            # Rough token cap: ~4 chars per token.
+            char_cap = cfg.auto_recall_token_budget * 4
+            if len(block) > char_cap:
+                block = block[:char_cap].rsplit("\n", 1)[0] + "\n- …"
+        return block
+
+    def _auto_recall_snapshot(self) -> dict[str, Any]:
+        with self._auto_recall_lock:
+            counts = dict(self._auto_recall_counts)
+            recent = sorted(self._auto_recall_ms)
+            alive = self._auto_recall_inflight
+        misses = sum(n for k, n in counts.items() if k.startswith("missed_"))
+        out: dict[str, Any] = {
+            "deadline_ms": self._config.auto_recall_deadline_ms if self._config else None,
+            "served": counts.get("served", 0),
+            "empty": counts.get("empty", 0),
+            "misses": misses,
+            "outcomes": counts,
+            "in_flight": alive,
+        }
+        if recent:
+            out["recent_recall_ms_p50"] = round(recent[len(recent) // 2], 1)
+            out["recent_recall_ms_p95"] = round(recent[min(len(recent) - 1, int(len(recent) * 0.95))], 1)
+        return out
 
     def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
         if self._cron_skipped or self._client is None or not query:
@@ -2680,10 +2919,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return
 
         # Request identity, not a session-only key. `queue_prefetch` runs at the end of
-        # turn N and `prefetch` at the start of N+1; a worker that finishes later than
-        # that must not be served at all. Bumping the request generation supersedes every
-        # earlier worker, and the session generation (bumped by switch/reset/teardown)
-        # invalidates everything from the previous session.
+        # turn N and its results are consumed at the start of N+1; a worker that finishes
+        # later than that must not be served at all. Bumping the request generation
+        # supersedes every earlier worker, and the session generation (bumped by
+        # switch/reset/teardown) invalidates everything from the previous session.
+        # Since #163 this worker polls skills and conflicts only: the memory block is
+        # recalled by `prefetch()` for the query it is served with.
         key = session_id or self._session_id or ""
         cfg = self._config
         client = self._client
@@ -2691,58 +2932,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
         session_gen = 0
 
         def _run() -> None:
-            # A1: recall with min-score filter + token budget cap. Existing
-            # Hermes plumbing calls prefetch() which pops this cache —
-            # filtering here means low-quality hits never enter the prompt.
-            block = ""
             skills_out: list[dict[str, Any]] = []
-            try:
-                # Same fetch width as the recall tool (see _do_recall): when
-                # unconfirmed candidates are going to be dropped below, ask the
-                # engine for twice the rows. Fetching only 5 and then filtering
-                # leaves the automatic block short — or empty — in a store where
-                # extracted candidates outscore canonical memories, which is
-                # exactly the disagreement between the two surfaces this PR
-                # removes. The formatter still caps the rendered block at 5.
-                fetch_k = 5
-                if cfg is not None and not cfg.recall_includes_candidates:
-                    fetch_k = 10
-                results = self._recall_with_base_fallback(query, top_k=fetch_k)
-                if cfg is not None:
-                    results = [
-                        r for r in results
-                        if (r.get("score") or 0.0) >= cfg.auto_recall_min_score
-                    ]
-                    # Same rule as the recall tool: unconfirmed extracted candidates are
-                    # hidden from the prompt unless the operator opted in. Without this the
-                    # automatic path injected what the tool path deliberately withholds.
-                    if not cfg.recall_includes_candidates:
-                        results = [
-                            r for r in results
-                            if (r.get("metadata") or {}).get("source") != "extracted"
-                        ]
-                block = _format_recall_block(
-                    results, limit=5,
-                    third_party_namespaces=tuple(self._pack_namespaces()),
-                )
-                if block and cfg is not None:
-                    # Rough token cap: ~4 chars per token.
-                    char_cap = cfg.auto_recall_token_budget * 4
-                    if len(block) > char_cap:
-                        block = block[:char_cap].rsplit("\n", 1)[0] + "\n- …"
-                self._record_success()
-            except YantrikDBClientError as e:
-                logger.debug("YantrikDB prefetch rejected: %s", e)
-            except YantrikDBError as e:
-                self._record_failure()
-                logger.debug("YantrikDB prefetch failed: %s", e)
-            except Exception as e:  # noqa: BLE001 - never lose the memory block to a formatting bug
-                logger.debug("YantrikDB prefetch formatting failed: %s", e)
-
-            # A2: skill auto-attach. Same background thread piggybacks on
-            # the recall round-trip — one user turn → one bg pass that
-            # primes BOTH surfaces. Only stores hits at or above the
-            # configured skill-match threshold.
+            # A2: skill auto-attach. Only stores hits at or above the configured
+            # skill-match threshold.
             if cfg is not None and cfg.auto_skill_attach and cfg.skills_enabled:
                 try:
                     resp = client.skill_search(
@@ -2755,15 +2947,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     skills_out = skills
                 except (YantrikDBClientError, YantrikDBError) as e:
                     logger.debug("YantrikDB skill auto-attach failed: %s", e)
-                except Exception as e:  # noqa: BLE001 - a broken skill backend must not void the block
+                except Exception as e:  # noqa: BLE001 - a broken skill backend must not kill the worker
                     logger.debug("YantrikDB skill auto-attach failed unexpectedly: %s", e)
 
-            # One publication for one request: the memory block and the skill block
-            # are always the SAME request's results, or neither is published. The
-            # validity check runs here, immediately before the write, so a worker
-            # whose request was superseded (newer turn, session switch, shutdown)
-            # cannot populate the slot at all.
-            self._publish_prefetch(request, key, session_gen, block, skills_out)
+            # One publication for one request. The validity check runs here,
+            # immediately before the write, so a worker whose request was superseded
+            # (newer turn, session switch, shutdown) cannot populate the slot at all.
+            self._publish_prefetch(request, key, session_gen, "", skills_out)
 
             # A3: pending conflicts. Cheap call — poll at most once per
             # configured interval so per-turn cost is amortized.
@@ -3515,6 +3705,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
             rid = r.get("rid")
             if rid in boost_by_rid:
                 why.append(f"reinforced (+{boost_by_rid[rid]:.2f})")
+            # #163: a readable date and the speaker. `created_at` stays the raw epoch
+            # for existing callers; the new fields are additive.
+            dated: dict[str, Any] = {"created_at_iso": _iso_datetime(r.get("created_at"))}
+            role = _record_role(r)
+            if role:
+                dated["role"] = role
             compact.append({
                 "rid": rid,
                 "text": r.get("text"),
@@ -3530,6 +3726,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 "importance": r.get("importance"),
                 "domain": r.get("domain"),
                 "created_at": r.get("created_at"),
+                **dated,
                 # Memory area and lifecycle state, passed through from the hit
                 # (the engine already returns all three; no lookup, no default).
                 # "consolidation_status" is deliberately absent: this plugin never
@@ -3751,6 +3948,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
             payload["write_outcomes"] = dict(sorted(outcomes.items()))
         if any(inflight.values()):
             payload["write_inflight"] = dict(sorted(inflight.items()))
+        # #163: the automatic memory block's outcomes. `misses` counts the turns that
+        # got no block because the recall missed its deadline, a recall from an
+        # earlier miss still held the worker, or the breaker was open.
+        payload["auto_recall"] = self._auto_recall_snapshot()
         payload["maintenance"] = {
             "consecutive_failures": self._maintenance_failures,
             "last_ok_at": (
@@ -3832,6 +4033,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
             "prefetch_thread_alive": bool(
                 self._prefetch_thread and self._prefetch_thread.is_alive()
             ),
+            # #163: every turn's automatic memory block — served, empty, or missed
+            # (deadline / worker busy / breaker open) — so a missing block is visible.
+            "auto_recall": self._auto_recall_snapshot(),
             "sync_thread_alive": bool(
                 self._sync_thread and self._sync_thread.is_alive()
             ),

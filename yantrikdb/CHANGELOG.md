@@ -3,7 +3,37 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
-## [Unreleased] — lifecycle request identity and serialised maintenance
+## [Unreleased] — lifecycle request identity, serialised maintenance, turn recall
+
+### Changed — #163: the automatic memory block is recalled for the current turn
+
+- **`prefetch()` recalls for the message it is serving**, synchronously, under
+  `auto_recall_deadline_ms` (default 250; `YANTRIKDB_AUTO_RECALL_DEADLINE_MS`;
+  0 turns the block off). It used to serve a block that `queue_prefetch()`
+  computed for the previous turn, so turn 1 of every session got nothing
+  (500 of 500 LongMemEval-S questions through the hooks) and later turns got
+  evidence picked for a different question. A miss returns no block, never an
+  older one, and is counted in `yantrikdb_stats.auto_recall`. The recall runs
+  on one bounded worker: engine calls cannot be cancelled, so while one is
+  still running from an earlier miss, the turn gets no block instead of a
+  second thread. `queue_prefetch()` keeps the skill and conflict polling.
+  Visible change: each turn now waits for its recall, at most 250 ms. On
+  LongMemEval-S haystacks (about 500 turns each) it took 22.6 ms median and
+  76 ms p95 with six harness processes sharing the machine (4 of 500 turns
+  missed the deadline), and 18 ms / 63 ms in one process.
+- Turn-1 block on all 500 LongMemEval-S questions: non-empty 0% -> 99.2%;
+  holds every gold session on 90.9% of answerable questions (any gold: 96.8%).
+- **Defaults: `auto_recall_min_score` 0.4 -> 0.25, `auto_recall_token_budget`
+  600 -> 2000, up to 10 memories per block (was 5).** Chosen on a 150-question
+  LongMemEval-S sweep through the hooks: the turn-1 block held every gold
+  session on 55.0% of answerable questions at the old values and on 88.6% at
+  the new ones. A fixed floor does not separate answerable from unanswerable
+  questions with the bundled embedder, so it only trims noise. The budget is
+  a ceiling: the median block is about 800 tokens.
+- **Dates and roles.** Each line of the block starts with the record's date
+  (`YYYY-MM-DD`, UTC) and, when stored, its role: `- [2023-05-20, user] ...`.
+  `yantrikdb_recall` results gain `created_at_iso` (ISO-8601 UTC) and `role`;
+  `created_at` stays the epoch float.
 
 ### Fixed — #122
 

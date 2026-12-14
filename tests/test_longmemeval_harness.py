@@ -76,6 +76,15 @@ def test_block_sessions_maps_bullets_in_block_order():
     assert h._block_sessions("", records) == []
 
 
+def test_block_sessions_reads_dated_bullets():
+    """#163 bullets lead with ``[YYYY-MM-DD, role]``; the mapping must still find them."""
+    h = _helpers()
+    block = ("## From memory\n- [2023-05-22, user] second fact _(score 0.50)_\n"
+             "- [2023-05-20] first fact _(score 0.45)_")
+    records = [("first fact", "s1"), ("second fact", "s2")]
+    assert h._block_sessions(block, records) == ["s2", "s1"]
+
+
 @pytest.mark.skipif(_engine_gate(), reason="native yantrikdb engine wheel not installed")
 def test_harness_end_to_end_on_synthetic_sessions(tmp_path):
     data = tmp_path / "data.json"

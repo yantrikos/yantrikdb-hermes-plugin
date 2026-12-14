@@ -18,9 +18,13 @@ returns today.
 | each haystack session (own session id) | `on_session_switch(sid, reset=True)` |
 | each exchange (user msg + following assistant msgs) | `on_turn_start(n, user)`, then `sync_turn(user, assistant, session_id=sid, messages=[...])` |
 | end of each session | `on_session_end(messages)` (default config runs `think` here) |
-| the question, as turn 1 of a new session | `prefetch(question)` -> `prefetch_nonempty`, `prefetch_ranked` |
+| the question, as turn 1 of a new session | `prefetch(question)` -> `prefetch_nonempty`, `prefetch_ranked`, `prefetch_ranked_rid`, `prefetch_ms` |
 | | `handle_tool_call("yantrikdb_recall", {"query": q, "top_k": 50})` -> `ranked` |
 | | `queue_prefetch(question)` + `prefetch(question)` -> `prefetch_warm_*` |
+
+Since #163 `prefetch` recalls for the question itself, synchronously, under
+`auto_recall_deadline_ms`; before, it served only what `queue_prefetch` had computed
+for the previous turn, so the turn-1 block was empty on every question.
 
 Data: the public `longmemeval_s_cleaned.json` (277 MB, not in this repo).
 Hermes is neither needed nor run: the host imports are stubbed exactly as the
@@ -36,12 +40,18 @@ for k in 0 1 2 3 4 5; do
   python benchmarks/longmemeval_retrieval.py longmemeval_s_cleaned.json       out/plugin_default_$k.jsonl --n-shards 6 --shard $k &
 done; wait
 
+# auto-recall floor x budget x block size, on the turn-1 block (one ingest per question)
+python benchmarks/longmemeval_retrieval.py longmemeval_s_cleaned.json out/sweep.jsonl   --sweep-floors 0.25,0.3,0.35,0.4 --sweep-budgets 600,1200,2000 --sweep-items 5,10,20
+
 # options
 #   --config key=value   yantrikdb.json override (repeatable), e.g. --config auto_think_on_session_end=false
 #   --backdate           stamp writes with session date + message index (raw harness convention)
 #   --top-k N            recall tool top_k (the tool caps it at 50)
 #   --limit N            stop after N questions
 #   --question-timeout S watchdog (default 900): dump all stacks to stderr and exit 1; rerun resumes
+#   --sweep-floors/--sweep-budgets/--sweep-items  rebuild the turn-1 block per combination
+#                        through the real prefetch; one engine recall replayed to all of them
+#   --sweep-deadline-ms  deadline during the sweep (default 10000: content, not latency)
 ```
 
 About 3-5 s per question; 500 questions on 6 processes take about 10 minutes.
@@ -76,9 +86,18 @@ mapped by finding each stored user turn's text in the block.
 
 Row fields: `qid`, `type`, `ranked`, `gold`, `n_sessions`, `ingest_s`,
 `recall_ms` (same as the raw-engine harness), `prefetch_nonempty`,
-`prefetch_ranked`, `prefetch_warm_nonempty`, `prefetch_warm_ranked`, `n_hits`,
+`prefetch_ranked`, `prefetch_ranked_rid`, `prefetch_ms`, `prefetch_chars`,
+`auto_recall` (the provider's outcome counters), `prefetch_warm_nonempty`,
+`prefetch_warm_ranked`, `n_hits`,
 `n_ranked`, `merged_hits`, `merged_cross_session_hits`, `unmapped_hits`,
-`user_turns`, `sync_persisted`, `top_hit_created_at`, `timestamps`.
+`user_turns`, `sync_persisted`, `top_hit_created_at`, `timestamps`, and `sweep`
+(one entry per floor x budget x items) when a sweep was requested.
+
+`prefetch_ranked` maps a block to sessions by finding stored user-turn text in it, so
+it cannot see records written by session-end consolidation. `prefetch_ranked_rid`
+taps the engine handle for the rows the block was built from and maps every row whose
+text is in the block through `yantrikdb_get_memory` (consolidation products are
+attributed to their sources' sessions), like the recall tool's hits.
 
 ### Scoring
 
@@ -90,8 +109,14 @@ python benchmarks/metrics.py out/plugin_default_*.jsonl
 python benchmarks/paired.py out/plugin_default out/full_vault     # arguments are glob prefixes
 ```
 
-`metrics.py` scores the recall-tool ranking (`ranked`). To score a prefetch
-column, rewrite `ranked` from it first, e.g. with `jq -c '.ranked = .prefetch_warm_ranked'`.
+`metrics.py` scores the recall-tool ranking (`ranked`). A block is a set, not a
+ranking, so it has its own modes: non-empty share over every question, and the share
+of non-abstention questions whose block holds any / all gold sessions.
+
+```bash
+python benchmarks/metrics.py --block prefetch_ranked_rid out/plugin_default_*.jsonl
+python benchmarks/metrics.py --sweep out/sweep*.jsonl
+```
 
 `tests/test_longmemeval_harness.py` runs the harness on a two-session synthetic
 haystack so CI keeps it working (skips without the native engine).

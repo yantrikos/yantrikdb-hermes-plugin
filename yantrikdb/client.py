@@ -339,8 +339,19 @@ class YantrikDBConfig:
     # A1 (recall auto-injection): Hermes already calls prefetch() per turn
     # and joins the result into context. v0.5 adds a min-score filter and a
     # token-budget cap so noisy/long results don't blow the prompt.
-    auto_recall_min_score: float = 0.4
-    auto_recall_token_budget: int = 600
+    #
+    # #163 defaults, chosen on LongMemEval-S through the provider hooks (150-question
+    # sweep, floors 0.25-0.40 x budgets 600/1200/2000 tokens): the block held every gold
+    # session on 55.0% of answerable questions at 0.4/600 and on 88.6% at 0.25/2000.
+    # A fixed floor does not separate answerable from unanswerable questions with the
+    # bundled embedder, so it only trims noise; 0.25 won at every budget. The block is
+    # capped at 10 memories, so 2000 is a ceiling (median block ~800 tokens).
+    auto_recall_min_score: float = 0.25
+    auto_recall_token_budget: int = 2000
+    # #163: prefetch() recalls for the CURRENT query, synchronously, and waits at
+    # most this long. On a miss the turn gets no memory block (never an older one).
+    # 0 or less turns the automatic memory block off.
+    auto_recall_deadline_ms: int = 250
     # A2 (skill auto-attach): queue_prefetch also runs skill_search; if any
     # skill matches the user message with similarity >= threshold, its body
     # surfaces in system_prompt_block(). The right procedure appears when
@@ -614,10 +625,13 @@ class YantrikDBConfig:
                 _profile_env("YANTRIKDB_SURFACE_RECENT_SKILLS"), default=True,
             ),
             auto_recall_min_score=_parse_float(
-                _profile_env("YANTRIKDB_AUTO_RECALL_MIN_SCORE"), 0.4,
+                _profile_env("YANTRIKDB_AUTO_RECALL_MIN_SCORE"), 0.25,
             ),
             auto_recall_token_budget=_parse_int(
-                _profile_env("YANTRIKDB_AUTO_RECALL_TOKEN_BUDGET"), 600,
+                _profile_env("YANTRIKDB_AUTO_RECALL_TOKEN_BUDGET"), 2000,
+            ),
+            auto_recall_deadline_ms=_parse_int(
+                _profile_env("YANTRIKDB_AUTO_RECALL_DEADLINE_MS"), 250,
             ),
             auto_skill_attach=_parse_bool(
                 _profile_env("YANTRIKDB_AUTO_SKILL_ATTACH"), default=True,
@@ -753,7 +767,7 @@ class YantrikDBConfig:
             return cfg
         int_fields = {
             "top_k", "retry_total", "max_text_len", "embedding_dim",
-            "auto_recall_token_budget", "auto_skill_max_bodies",
+            "auto_recall_token_budget", "auto_recall_deadline_ms", "auto_skill_max_bodies",
             "pending_conflicts_max_surfaced",
         }
         float_fields = {
