@@ -498,6 +498,8 @@ def run_question(
         "prefetch_warm_nonempty": bool(warm.strip()),
         "prefetch_warm_ranked": _block_sessions(warm, stored),
         "n_hits": len(resp.get("results") or []),
+        # Whether the recall tool's cross-encoder ran (recall_rerank; None before it existed).
+        "reranked": resp.get("reranked"),
         "top_hit_created_at": ((resp.get("results") or [{}])[0]).get("created_at"),
         "n_ranked": len(ranked),
         "merged_hits": merged,
