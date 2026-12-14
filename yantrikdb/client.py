@@ -925,6 +925,17 @@ class YantrikDBClientError(YantrikDBError):
     """4xx — request was rejected (bad shape, quota, not found)."""
 
 
+class ForgetReasonUnsupported(YantrikDBClientError):
+    """The engine cannot record a tombstone reason.
+
+    Raised only when a caller supplied a reason the installed engine's
+    Python binding cannot carry (no ``forget_with_reason``). The
+    user-facing tool lets it propagate: a caller who asked for a reason
+    should hear that it cannot be recorded. Internal callers whose reason
+    is a best-effort tag (hygiene cleanup) catch it and retry without one.
+    """
+
+
 class YantrikDBServerError(YantrikDBError):
     """5xx — server failed to process the request."""
 

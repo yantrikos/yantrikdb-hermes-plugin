@@ -79,6 +79,7 @@ except ImportError:
 from .client import (
     DEFAULT_NAMESPACE,
     RESOLVE_STRATEGIES,
+    ForgetReasonUnsupported,
     YantrikDBAuthError,
     YantrikDBClient,
     YantrikDBClientError,
@@ -1206,6 +1207,13 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset({
     "yantrikdb_resolve_conflict",
     "yantrikdb_tasks",
 })
+
+# The tombstone tag hygiene cleanup puts on the rids it forgets. It is a
+# best-effort annotation, not something a caller asked for — so the hygiene
+# path drops it and retries plain when the engine cannot record one
+# (ForgetReasonUnsupported). The yantrikdb_forget tool keeps its loud
+# failure: there a user did ask for the reason to be recorded.
+HYGIENE_FORGET_REASON = "hygiene_cleanup"
 
 
 # ---------------------------------------------------------------------------
@@ -3661,7 +3669,19 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 forgotten: list[dict[str, Any]] = []
                 for rid in forget_rids:
                     try:
-                        resp = client.forget(rid)
+                        try:
+                            resp = client.forget(rid, HYGIENE_FORGET_REASON)
+                        except ForgetReasonUnsupported:
+                            # The engine predates forget_with_reason. The tag is
+                            # ours, not the user's: forgetting the rid matters
+                            # more than annotating it, so degrade to a plain
+                            # forget instead of recording an error and
+                            # forgetting nothing (PR #152 review).
+                            logger.debug(
+                                "hygiene: engine cannot record tombstone reasons; "
+                                "forgetting %s without one", rid,
+                            )
+                            resp = client.forget(rid)
                         found = bool(resp.get("found", False))
                     except YantrikDBError as e:
                         forgotten.append({"rid": rid, "error": str(e)})

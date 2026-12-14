@@ -87,9 +87,12 @@ class TestEmbeddedForgetReason:
         """The whole point of #139: never drop the reason silently."""
         db = _LegacyEngine()
         client = _embedded_client(embedded_module, db)
-        with pytest.raises(embedded_module.YantrikDBClientError) as exc:
+        # A specific subclass, so internal callers (hygiene) can degrade on
+        # exactly this condition without swallowing real engine errors.
+        with pytest.raises(embedded_module.ForgetReasonUnsupported) as exc:
             client.forget("r1", "user_request")
         assert "forget_with_reason" in str(exc.value)
+        assert isinstance(exc.value, embedded_module.YantrikDBClientError)
         assert db.forget_calls == [], "must not fall back to a reason-less forget"
 
     def test_plain_forget_unchanged(self, embedded_module):
@@ -210,14 +213,86 @@ class TestProviderForgetReason:
         provider.handle_tool_call("yantrikdb_forget", {"rid": "r1"})
         mock_client.forget.assert_called_once_with("r1")
 
-    def test_hygiene_apply_tags_its_forgets(self, provider, mock_client):
+    def test_hygiene_apply_tags_its_forgets(self, provider, provider_module, mock_client):
         out = provider.handle_tool_call(
             "yantrikdb_hygiene",
             {"action": "apply", "forget_rids": ["r1", "r2"]},
         )
         assert mock_client.forget.call_args_list == [
-            call("r1"),
-            call("r2"),
+            call("r1", provider_module.HYGIENE_FORGET_REASON),
+            call("r2", provider_module.HYGIENE_FORGET_REASON),
         ]
         payload = json.loads(out)
         assert payload["forgotten_count"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Hygiene against a real embedded client + binding double
+#
+# The mocked-client tests above cannot see the regression this pins: hygiene
+# always passed "hygiene_cleanup", the embedded client raised because no
+# released engine has forget_with_reason, and the pass recorded an error per
+# rid and forgot nothing. These run the same code path a user's install does.
+# ---------------------------------------------------------------------------
+
+
+def _provider_on(provider_module, client):
+    p = provider_module.YantrikDBMemoryProvider()
+    p._client = client
+    return p
+
+
+class TestHygieneDegradesOnLegacyEngine:
+    def test_rids_are_forgotten_without_reason_support(
+        self, embedded_module, provider_module
+    ):
+        db = _LegacyEngine()
+        provider = _provider_on(
+            provider_module, _embedded_client(embedded_module, db)
+        )
+        out = provider.handle_tool_call(
+            "yantrikdb_hygiene",
+            {"action": "apply", "forget_rids": ["r1", "r2"]},
+        )
+        payload = json.loads(out)
+        assert payload["forgotten"] == [
+            {"rid": "r1", "found": True},
+            {"rid": "r2", "found": True},
+        ]
+        assert payload["forgotten_count"] == 2
+        assert db.forget_calls == ["r1", "r2"]
+
+    def test_reason_is_used_when_the_engine_can_record_it(
+        self, embedded_module, provider_module
+    ):
+        db = _ReasonAwareEngine()
+        provider = _provider_on(
+            provider_module, _embedded_client(embedded_module, db)
+        )
+        provider.handle_tool_call(
+            "yantrikdb_hygiene",
+            {"action": "apply", "forget_rids": ["r1"]},
+        )
+        assert db.reason_calls == [("r1", provider_module.HYGIENE_FORGET_REASON)]
+        assert db.forget_calls == []
+
+    def test_a_real_engine_error_is_not_hidden_by_the_degrade(
+        self, embedded_module, provider_module
+    ):
+        db = _LegacyEngine()
+
+        def boom(rid: str) -> bool:
+            raise RuntimeError("bad rid format")
+
+        db.forget = boom  # type: ignore[method-assign]
+        provider = _provider_on(
+            provider_module, _embedded_client(embedded_module, db)
+        )
+        payload = json.loads(
+            provider.handle_tool_call(
+                "yantrikdb_hygiene",
+                {"action": "apply", "forget_rids": ["r1"]},
+            )
+        )
+        assert payload["forgotten_count"] == 0
+        assert "error" in payload["forgotten"][0]

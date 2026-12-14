@@ -34,6 +34,7 @@ from . import (
     embedders as _embedders_mod,  # noqa: F401 — register submodule for test patching; heavy deps inside the loader classes remain lazy
 )
 from .client import (
+    ForgetReasonUnsupported,
     YantrikDBClientError,
     YantrikDBConfig,
     YantrikDBError,
@@ -840,7 +841,7 @@ class EmbeddedYantrikDBClient:
             # silently. A silent drop is the bug this path exists to close.
             forget_with_reason = getattr(self._db, "forget_with_reason", None)
             if forget_with_reason is None:
-                raise YantrikDBClientError(
+                raise ForgetReasonUnsupported(
                     "forget with a reason needs a yantrikdb engine whose "
                     "Python binding exposes forget_with_reason; the "
                     "installed engine does not, so the reason would be "
