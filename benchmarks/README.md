@@ -1,7 +1,100 @@
 # Benchmarks
 
-Two instruments: **recall quality** (`run_recall_bench.py`) and **idle CPU**
-(`idle_cpu_bench.py`). Both run locally against an embedded YantrikDB.
+Three instruments: **recall quality** (`run_recall_bench.py`), **LongMemEval-S
+retrieval through the provider hooks** (`longmemeval_retrieval.py`) and **idle
+CPU** (`idle_cpu_bench.py`). All run locally against an embedded YantrikDB.
+
+## LongMemEval-S retrieval (through the provider hooks)
+
+The measuring instrument for #168. It does not call the engine directly: for each
+question it builds a real `YantrikDBMemoryProvider` (embedded mode, default
+config, fresh temp `HERMES_HOME` and store) and replays the haystack through the
+hooks a Hermes host calls, so the number describes what the plugin stores and
+returns today.
+
+| step | host hook |
+|---|---|
+| agent start | `initialize(first_session_id, hermes_home=...)` |
+| each haystack session (own session id) | `on_session_switch(sid, reset=True)` |
+| each exchange (user msg + following assistant msgs) | `on_turn_start(n, user)`, then `sync_turn(user, assistant, session_id=sid, messages=[...])` |
+| end of each session | `on_session_end(messages)` (default config runs `think` here) |
+| the question, as turn 1 of a new session | `prefetch(question)` -> `prefetch_nonempty`, `prefetch_ranked` |
+| | `handle_tool_call("yantrikdb_recall", {"query": q, "top_k": 50})` -> `ranked` |
+| | `queue_prefetch(question)` + `prefetch(question)` -> `prefetch_warm_*` |
+
+Data: the public `longmemeval_s_cleaned.json` (277 MB, not in this repo).
+Hermes is neither needed nor run: the host imports are stubbed exactly as the
+test suite does, plus a `hermes_constants.get_hermes_home()` stub pointing at the
+question's temp home. Only the engine is imported (no stdlib `sqlite3`).
+
+```bash
+# one process
+python benchmarks/longmemeval_retrieval.py longmemeval_s_cleaned.json out/plugin_default_0.jsonl
+
+# sharded: question i goes to shard i % N; output is appended to and resumable
+for k in 0 1 2 3 4 5; do
+  python benchmarks/longmemeval_retrieval.py longmemeval_s_cleaned.json       out/plugin_default_$k.jsonl --n-shards 6 --shard $k &
+done; wait
+
+# options
+#   --config key=value   yantrikdb.json override (repeatable), e.g. --config auto_think_on_session_end=false
+#   --backdate           stamp writes with session date + message index (raw harness convention)
+#   --top-k N            recall tool top_k (the tool caps it at 50)
+#   --limit N            stop after N questions
+#   --question-timeout S watchdog (default 900): dump all stacks to stderr and exit 1; rerun resumes
+```
+
+About 3-5 s per question; 500 questions on 6 processes take about 10 minutes.
+
+**Watchdog.** In 2,000+ question runs, one hung for good inside the engine's
+`think()` (session-end consolidation, main thread parked on an engine lock, no
+plugin thread alive); the same question then passed 40 times in a row. A call
+stuck inside the engine cannot be interrupted from Python, so the harness arms
+`faulthandler` per question: past `--question-timeout` it prints every thread's
+stack and exits with status 1. Rerunning the same command resumes.
+
+**Flushing.** `sync_turn` writes on a background thread. The harness joins
+`provider._sync_thread` (no timeout) after every `sync_turn`, and the
+periodic-maintenance thread after every `on_turn_start`, before anything is
+recalled. Each row then carries `user_turns` and `sync_persisted` (the provider's
+own `sync.user|persisted` counter); they must be equal.
+
+**Timestamps.** The plugin stamps records with the wall clock, so a haystack that
+spans months is stored within seconds. The raw-engine harness backdated records to
+the session date. Every row says which it used (`timestamps`: `live` |
+`backdated`) and carries `top_hit_created_at`. `--backdate` wraps the client's
+engine handle so writes get `created_at = session date + message index`; no plugin
+code changes.
+
+**Mapping hits to sessions.** The recall tool returns no metadata, so each rid is
+resolved through the plugin's `yantrikdb_get_memory` tool. Session-end `think`
+merges near-duplicate turns into new records without a `session_id`; such a hit
+is attributed to the sessions of its `consolidated_from` sources (`merged_hits`,
+`merged_cross_session_hits`). Hits that resolve to nothing count in
+`unmapped_hits`. Sessions are ranked by first appearance. The prefetch blocks are
+mapped by finding each stored user turn's text in the block.
+
+Row fields: `qid`, `type`, `ranked`, `gold`, `n_sessions`, `ingest_s`,
+`recall_ms` (same as the raw-engine harness), `prefetch_nonempty`,
+`prefetch_ranked`, `prefetch_warm_nonempty`, `prefetch_warm_ranked`, `n_hits`,
+`n_ranked`, `merged_hits`, `merged_cross_session_hits`, `unmapped_hits`,
+`user_turns`, `sync_persisted`, `top_hit_created_at`, `timestamps`.
+
+### Scoring
+
+```bash
+# any@k / all@k (k = 1, 5, 10) on the 470 non-abstention questions, overall and per type
+python benchmarks/metrics.py out/plugin_default_*.jsonl
+
+# paired comparison on shared questions: wins each way + exact two-sided McNemar p
+python benchmarks/paired.py out/plugin_default out/full_vault     # arguments are glob prefixes
+```
+
+`metrics.py` scores the recall-tool ranking (`ranked`). To score a prefetch
+column, rewrite `ranked` from it first, e.g. with `jq -c '.ranked = .prefetch_warm_ranked'`.
+
+`tests/test_longmemeval_harness.py` runs the harness on a two-session synthetic
+haystack so CI keeps it working (skips without the native engine).
 
 ## Idle-CPU benchmark
 
