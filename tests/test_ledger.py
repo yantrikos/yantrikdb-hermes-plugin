@@ -541,3 +541,38 @@ def test_identical_uidless_user_turns_each_reach_the_main_store(make_provider):
     rows = p._client.list_records(namespace=p._namespace, limit=50).get("records") or []
     yes_rows = [r for r in rows if (r.get("metadata") or {}).get("role") == "user" and r.get("text") == "yes"]
     assert len(yes_rows) == 2
+
+
+@_needs_engine
+def test_session_end_full_list_does_not_recapture_uidless_slices(make_provider):
+    """One-turn slices during the session, then the whole list at session end: the
+    same messages at new positions must not be captured again (a position-keyed
+    candidate went from 6 records to 16 on a 3-turn session)."""
+    p = make_provider(capture="conversation", extraction_enabled=False)
+    full: list[dict[str, Any]] = []
+    for user, asst in _SLICES:
+        _turn(p, _slice(user, asst))
+        full += _slice(user, asst)
+    assert len(p._ledger.session_turns("S1")) == 2 * len(_SLICES)
+    p.on_session_end(full)
+    _join(p)
+    turns = p._ledger.session_turns("S1")
+    assert len(turns) == 2 * len(_SLICES), [t["text"][:30] for t in turns]
+
+
+@_needs_engine
+def test_uidless_tool_call_only_turns_are_told_apart(make_provider):
+    """Assistant turns that only call a tool have empty content; their tool calls
+    are part of their identity, so two different calls are two records."""
+    p = make_provider(capture="conversation", extraction_enabled=False)
+
+    def call(cid: str, cmd: str) -> dict[str, Any]:
+        return {"role": "assistant", "content": "",
+                "tool_calls": [{"id": cid, "type": "function",
+                                "function": {"name": "terminal", "arguments": json.dumps({"command": cmd})}}]}
+
+    _turn(p, [{"role": "user", "content": "run the tests"}, call("c1", "pytest -q")])
+    _turn(p, [{"role": "user", "content": "now lint"}, call("c2", "ruff check .")])
+    asst = [t for t in p._ledger.session_turns("S1") if t["metadata"]["role"] == "assistant"]
+    assert len(asst) == 2
+    assert "pytest -q" in asst[0]["text"] and "ruff check ." in asst[1]["text"]

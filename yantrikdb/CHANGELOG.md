@@ -25,11 +25,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   without `message_uid`.** Without a uid, a message was keyed by (session,
   position in the slice, role), so every turn of a one-turn slice sat at
   position 0 under the same key, and only a session's first exchange reached the
-  ledger before session end. The key now also hashes the message's content: turns
-  are told apart and a replay of the same slice still deduplicates. Identical text
-  at the same position of one session (two separate "yes" turns sent without
-  uids) still shares a key in the ledger; only a uid can tell those apart. The
-  main store keeps both.
+  ledger before session end. A uid-less message is now keyed by (session, role,
+  and a hash of its content, tool calls, tool-call id and name), so it is
+  identified the same way in a one-turn slice and in the full list passed at
+  session end: turns are told apart, a replay deduplicates, and session end does
+  not capture them again. Two identical messages from one role in one session (two
+  separate "yes" turns sent without uids) keep one ledger record; only a uid can
+  tell those apart. The main store keeps both.
 
 ## [0.35.0] — 2026-12-14 — engine 0.29.x, turn recall, secret scrubber, conversation ledger, rerank, provenance, evidence packs
 
