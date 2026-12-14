@@ -2713,6 +2713,26 @@
    "id": "after_secret_word",
    "text": "the key at 9fceb02d0ae598e95dc970b74767f19372d61af8",
    "cue_kept": false
+  },
+  {
+   "id": "commit_was_cue",
+   "text": "The merge commit was 9fceb02d0ae598e95dc970b74767f19372d61af8.",
+   "cue_kept": true
+  },
+  {
+   "id": "merged_as_cue",
+   "text": "Merged as 9fceb02d0ae598e95dc970b74767f19372d61af8 after CI went green.",
+   "cue_kept": true
+  },
+  {
+   "id": "reverted_to_cue",
+   "text": "We reverted to 9fceb02d0ae598e95dc970b74767f19372d61af8 yesterday.",
+   "cue_kept": true
+  },
+  {
+   "id": "id_was_no_cue",
+   "text": "The id was 9fceb02d0ae598e95dc970b74767f19372d61af8 in that row.",
+   "cue_kept": false
   }
  ],
  "short_sha": [

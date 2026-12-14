@@ -606,7 +606,7 @@ _HASH_CUE = re.compile(
     r"digest|hash|rev(?:ision)?|head|checksum|blob|tree|parent|oid|checkout|show|reset|"
     r"cherry[- ]pick(?:ed)?|revert(?:ed|s)?|rebase|diff|fixed in)"
     r"|(?<=[a-z])(?:Oid|Sha|Hash|Digest|Commit|Revision|Rev))"
-    r"\W{0,5}(?:is\W{1,2})?$"
+    r"\W{0,5}(?:(?:is|was|as|at|to|now)\W{1,2}){0,2}$"
 )
 _CUE_WINDOW = 28
 
