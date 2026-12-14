@@ -3,6 +3,23 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [0.35.1] — 2026-12-14 — capture=conversation keeps the user turn in the main store
+
+### Fixed
+
+- **`capture=conversation` and `full` no longer empty the automatic recall block
+  and the plain recall tool.** In 0.35.0 those levels moved the user turn from
+  the main store into the ledger, but the automatic block and `yantrikdb_recall`
+  without `context` read only the main store, and only evidence packs read the
+  ledger. Measured through the external bake-off's own replay harness (100
+  public LongMemEval-S questions, LLM-free check that the answer turn reaches
+  the reader): the answer turn reached the automatic block on 84/100 questions
+  at `capture=user` and on 0/100 at `capture=conversation`; the recall tool
+  86/100 against 0/100. The user turn is now stored in the main store at every
+  level but `off`, as at `user`, and with a ledger it carries
+  `metadata.src` pointing at its ledger record, so `forget_session` also removes
+  it. Nothing else changes at `user`.
+
 ## [0.35.0] — 2026-12-14 — engine 0.29.x, turn recall, secret scrubber, conversation ledger, rerank, provenance, evidence packs
 
 ### Upgrade notes

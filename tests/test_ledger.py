@@ -150,7 +150,7 @@ def test_capture_user_is_the_default_and_touches_no_ledger(make_provider, provid
 # --- capture=conversation ---------------------------------------------------------
 
 @_needs_engine
-def test_conversation_keeps_user_and_assistant_skips_tool_and_stops_main_user_writes(make_provider, home):
+def test_conversation_keeps_user_and_assistant_skips_tool_and_keeps_main_user_writes(make_provider, home):
     p = make_provider(capture="conversation")
     assert p._capture == "conversation" and p._ledger is not None
     msgs = _conversation()
@@ -167,8 +167,15 @@ def test_conversation_keeps_user_and_assistant_skips_tool_and_stops_main_user_wr
     assert all(t["domain"] == "turn" for t in turns)
     out = _outcomes(p)
     assert out.get("ledger.tool|discarded|conversation-level") == 1
-    assert "sync.user|persisted" not in out
-    assert _main_user_rows(p) == []
+    # 0.35.1: the user turn stays in the main store as well, because the automatic
+    # recall block and the plain recall tool read only the main store. It points at
+    # its ledger record.
+    assert out.get("sync.user|persisted") == 1
+    main_users = _main_user_rows(p)
+    assert len(main_users) == 1
+    src = (main_users[0].get("metadata") or {}).get("src") or {}
+    assert src.get("session_id") == "S1" and src.get("rid") == turns[0]["rid"]
+    assert src.get("seq") == turns[0]["metadata"]["seq"]
     assert "yantrikdb-ledger.db" in _ledger_files(home)
 
 

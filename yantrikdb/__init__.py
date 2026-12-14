@@ -3600,6 +3600,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
             # they must exist before the derived writes.
             user_src: dict[str, Any] | None = None
             prior_src = self._prior_assistant_src.get(snapshot_sid)
+            # A user message the ledger already holds is a replay of a turn already
+            # written: the main-store write below is skipped for it (0.35.1).
+            user_replayed = bool(
+                ledger is not None and self._ledger_source(ledger, snapshot_sid, user_key))
             if ledger is not None:
                 if ledger_msgs and _live():
                     self._ledger_capture(ledger, snapshot_sid, ledger_msgs, guard=_live)
@@ -3611,9 +3615,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         break
                     self._bind_source(ledger, client, rid, ns, snapshot_sid, user_src)
 
-            # 1. Existing whole-message store of the user turn. From capture=
-            # conversation upward the raw turn goes to the ledger instead (#161).
-            if text and capture == "user" and cfg.sync_user_messages and _live():
+            # 1. Existing whole-message store of the user turn, at every capture level
+            # but `off`. The automatic recall block and the plain recall tool read the
+            # main store only; the ledger is read by evidence packs. Moving the turn to
+            # the ledger alone (0.35.0) left both paths empty at capture=conversation
+            # on the bake-off harness (0/100 against 84/100 at capture=user). With a
+            # ledger, the stored turn points at its ledger record (#162).
+            if (text and capture != "off" and cfg.sync_user_messages and not user_replayed
+                    and _live()):
                 with self._write_span("sync.user") as note:
                     try:
                         clean, _ = self._scrub(text)
@@ -3625,6 +3634,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                                 "session_id": snapshot_sid,
                                 "role": "user",
                                 **({"message_uid": uid_by_role["user"]} if uid_by_role.get("user") else {}),
+                                **_src_meta(ledger, snapshot_sid, user_src),
                                 **self._write_scope_metadata(),
                             },
                         )
