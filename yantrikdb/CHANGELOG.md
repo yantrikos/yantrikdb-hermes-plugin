@@ -3,7 +3,33 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
-## [Unreleased] — lifecycle request identity, serialised maintenance, turn recall
+## [0.35.0] — 2026-12-14 — engine 0.29.x, turn recall, secret scrubber, conversation ledger, rerank, provenance, evidence packs
+
+### Upgrade notes
+
+- **Engine 0.29.x is admitted, and recommended**: engine 0.28.0 can hang in
+  `stats()` and `think()` (engine #416). The engine range is now
+  `>=0.12.1,!=0.15.0,!=0.15.1,!=0.15.2,<0.30.0` (`pyproject.toml`, both
+  `plugin.yaml` manifests, CI). Engine 0.29.0 keeps the store schema at v56,
+  so rolling the engine back to 0.28.0 works.
+- **Each turn now waits for its memory block**, at most 250 ms
+  (`auto_recall_deadline_ms`; 0 turns the block off). The block is recalled
+  for the current message instead of the previous one, with a lower score
+  floor (0.25) and a larger budget (2,000 tokens, up to 10 memories). See
+  #163 below.
+- **Secrets are scrubbed before every write, always.** A write the scrubber
+  cannot complete is refused, not stored unscrubbed. See #160 below.
+- **`yantrikdb_recall` reranks with a cross-encoder by default** in embedded
+  mode when the `[rerank]` extra is installed. Without it, recall works as
+  before and reports `reranked: false`. A reranked call took about 380 ms
+  instead of about 60 ms in our measurement, and the first one loads the
+  model (about 1.4 s); `recall_rerank=false` turns it off. The automatic
+  per-turn block is never reranked. See the rerank entry below.
+- **Nothing changes for conversation capture unless you opt in**: the default
+  stays `capture=user`. The ledger, `include_source`, evidence packs'
+  conversation turns and `yantrikdb_session` need `capture=conversation` or
+  `full` in embedded mode.
+
 
 ### Added — #166: evidence packs on the recall tool, and `yantrikdb_session`
 
@@ -336,6 +362,46 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 - `yantrikdb_stats` reports `maintenance.consecutive_failures` and
   `maintenance.last_ok_at` (UTC, wall clock). Additive; existing keys
   unchanged.
+
+### Also in this release
+
+- **Namespace scope diagnostics have three states (#146).** The "empty agent
+  scope over a populated store" hint used to latch after one check. The check
+  is now `unknown`, `clean` or `hinted`: a check that could not run stays
+  `unknown` and is retried with backoff, a result expires after 10 minutes, a
+  write clears an active hint (rate-limited), and a session switch re-checks.
+  A failed re-check drops the previous hint instead of showing it.
+- **`yantrikdb_recall` exposes `skip_reinforce` and `include_consolidated`
+  (#153).** `skip_reinforce` makes a recall read-only (no access count, last
+  access or half-life change); `include_consolidated` admits records that
+  consolidation folded into a summary. Both default to false, and a plain
+  recall sends neither, so engines from 0.12.1 still work. Over HTTP,
+  `skip_reinforce` is refused (the server cannot honour it) and both are
+  refused with `as_of`.
+- **`demote` on `yantrikdb_recall` (#156)**: rids that surfaced and were not
+  useful are sent as `irrelevant` labels for the same query, the other half
+  of the preference pairs the engine's learning loop needs. A rid in both
+  `reinforce` and `demote` is sent only as positive.
+- **The `reinforce` description matches the code (#154).** It said the labels
+  were ignored unless self-tuning recall was on; they always reach the
+  engine's learning loop, and only the local re-rank boost depends on
+  self-tuning.
+- **Opt-in entity-graph expansion (#157)**: `expand_entities` on
+  `yantrikdb_recall` follows entity-graph edges to add related records.
+  Default off on embedded; refused with `as_of`.
+- **`since`/`until` use the engine's native time window in embedded mode
+  (#159)**, so `top_k` is chosen inside the window instead of filtered after.
+  HTTP and `as_of` recalls keep the post-filter.
+- Tests:
+  - the test fixture clears every `YANTRIKDB_*` variable instead of a
+    hand-kept list of 42 (#151);
+  - `YANTRIKDB_REQUIRE_NATIVE_ENGINE=1` turns the engine skip into an error
+    in lanes that promise the engine, and the probe uses `-E -P` so a
+    `pip install --user` engine stays visible (#155);
+  - `test_minus_capital_i_is_what_dropped_user_site` no longer depends on
+    `PYTHONNOUSERSITE` in the caller's environment (it failed under the
+    engine release gate, which exports it).
+- README: the default tool count and the install footprint were stale.
 
 ## [0.34.0] — 2026-12-11 — engine 0.28.x
 
