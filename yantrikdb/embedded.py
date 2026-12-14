@@ -713,38 +713,55 @@ class EmbeddedYantrikDBClient:
         metadata: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
         supersedes_rid: str | None = None,
+        source: str | None = None,
+        certainty: float | None = None,
+        created_at: float | None = None,
     ) -> dict[str, Any]:
         safe_text = truncate_text(text, self.config.max_text_len)
         ns = namespace or self.config.namespace
         mt = memory_type or "semantic"
         dom = domain or "general"
         metadata = _with_default_provenance(metadata)
+        # Provenance and observation time (#161, ledger records). Forwarded only
+        # when set, so every existing caller sends the engine exactly what it did.
+        prov: dict[str, Any] = {}
+        if source is not None:
+            prov["source"] = str(source)
+        if certainty is not None:
+            prov["certainty"] = float(certainty)
         if supersedes_rid:
             if idempotency_key:
                 raise YantrikDBClientError(
                     "supersedes_rid and idempotency_key are mutually exclusive: "
                     "a superseding write must never collapse onto an existing rid."
                 )
+            if created_at is not None:
+                # The engine's record_with_links takes no observation time.
+                raise YantrikDBClientError(
+                    "created_at is not available with supersedes_rid"
+                )
             try:
                 rid = self._db.record_with_links(
                     safe_text,
                     [{"target_rid": supersedes_rid, "link_type": "supersedes"}],
                     memory_type=mt, importance=float(importance),
-                    namespace=ns, domain=dom, metadata=metadata,
+                    namespace=ns, domain=dom, metadata=metadata, **prov,
                 )
             except Exception as e:
                 raise _map_engine_error("remember(supersedes)", e) from e
             return {"rid": rid, "supersedes": supersedes_rid}
+        if created_at is not None:
+            prov["created_at"] = float(created_at)
         if idempotency_key:
             return self._remember_idempotent(
                 safe_text, key=idempotency_key, memory_type=mt,
                 importance=float(importance), namespace=ns, domain=dom,
-                metadata=metadata,
+                metadata=metadata, **prov,
             )
         try:
             rid = self._db.record_text(
                 safe_text, memory_type=mt, importance=float(importance),
-                namespace=ns, domain=dom, metadata=metadata,
+                namespace=ns, domain=dom, metadata=metadata, **prov,
             )
         except Exception as e:
             raise _map_engine_error("remember", e) from e
@@ -753,6 +770,7 @@ class EmbeddedYantrikDBClient:
     def _remember_idempotent(
         self, text: str, *, key: str, memory_type: str, importance: float,
         namespace: str, domain: str, metadata: dict[str, Any] | None,
+        **prov: Any,
     ) -> dict[str, Any]:
         """Keyed write via ``record(idempotency_key=)`` (engine 0.10+).
 
@@ -767,7 +785,7 @@ class EmbeddedYantrikDBClient:
             rid = self._db.record(
                 text=text, memory_type=memory_type, importance=importance,
                 namespace=namespace, domain=domain, metadata=metadata,
-                idempotency_key=key,
+                idempotency_key=key, **prov,
             )
             return {"rid": rid, "idempotent": True}
         except AttributeError:
@@ -993,6 +1011,24 @@ class EmbeddedYantrikDBClient:
         except Exception as e:
             raise _map_engine_error("linked_records", e) from e
         return {"rid": rid, "links": [dict(x) for x in (links or [])]}
+
+    def link(self, source_rid: str, target_rid: str, link_type: str) -> dict[str, Any]:
+        """Add one record-to-record link (engine ``link``); idempotent per triple."""
+        try:
+            link_id = self._db.link(source_rid, target_rid, link_type)
+        except Exception as e:
+            raise _map_engine_error("link", e) from e
+        return {"link_id": link_id}
+
+    def fact_key_heads(self, key: str, *, namespace: str | None = None) -> list[str]:
+        """Current head rid(s) of a named fact (engine ``fact_key_heads``); [] when none."""
+        try:
+            heads = self._db.fact_key_heads(key, namespace or self.config.namespace)
+        except ValueError as e:
+            raise YantrikDBClientError(f"fact_key_heads: {e}") from e
+        except Exception as e:
+            raise _map_engine_error("fact_key_heads", e) from e
+        return [str(r) for r in (heads or [])]
 
     # -- Maintenance --------------------------------------------------
 

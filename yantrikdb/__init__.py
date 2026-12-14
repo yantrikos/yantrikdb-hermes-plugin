@@ -1873,6 +1873,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # carve-out. Cleared on session switch.
         self._prior_assistant_by_session: dict[str, str] = {}
 
+        # #161 conversation ledger. ``_capture`` is the EFFECTIVE level (HTTP mode
+        # and a ledger that failed to open both read as "user"); ``_ledger`` is
+        # None at "off" and "user", where nothing ledger-related runs at all.
+        self._capture: str = "user"
+        self._ledger: Any = None
+        # Turn counter per session for hosts that pass no ``messages`` slice.
+        self._ledger_synthetic_turns: dict[str, int] = {}
+
     # -- Identity ---------------------------------------------------------
 
     @property
@@ -2013,6 +2021,38 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 ),
                 "default": "cue",
                 "env_var": "YANTRIKDB_SCRUB_HEX_MODE",
+            },
+            {
+                "key": "capture",
+                "description": (
+                    "How much of each conversation is kept automatically: 'off'; "
+                    "'user' (default: the user turn goes to the main store, as "
+                    "before); 'conversation' (every user and assistant message goes "
+                    "to a separate ledger store, and the main store stops collecting "
+                    "raw user turns); 'full' (also the scrubbed, clipped tool "
+                    "output). Embedded mode only; HTTP mode behaves as 'user'."
+                ),
+                "default": "user",
+                "env_var": "YANTRIKDB_CAPTURE",
+            },
+            {
+                "key": "capture_limits",
+                "description": (
+                    "Per-role character limits for ledger records. A longer record "
+                    "keeps its head (60%) and tail (40%) around a marker that states "
+                    "the original length."
+                ),
+                "default": "user:25000,assistant:12000,tool:4000",
+                "env_var": "YANTRIKDB_CAPTURE_LIMITS",
+            },
+            {
+                "key": "ledger_path",
+                "description": (
+                    "Ledger store file for capture=conversation/full. Default: "
+                    "yantrikdb-ledger.db beside the main store."
+                ),
+                "default": "",
+                "env_var": "YANTRIKDB_LEDGER_PATH",
             },
             {
                 "key": "constitution_path",
@@ -2177,6 +2217,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
         hermes_home_raw = kwargs.get("hermes_home")
         hermes_home = Path(hermes_home_raw) if hermes_home_raw else None
         self._config = YantrikDBConfig.load(hermes_home)
+        self._capture = "user"
+        self._ledger = None
         if hermes_home is not None:
             self._hermes_home = hermes_home
             self._recent_skills_path = hermes_home / "yantrikdb-recent-skills.json"
@@ -2251,7 +2293,127 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 "YantrikDB health check failed (%s) — will retry on demand.", e,
             )
 
+        self._init_capture()
         self._auto_mount_packs()
+
+    # -- Conversation ledger (#161) ----------------------------------------
+
+    def _init_capture(self) -> None:
+        """Resolve the effective capture level; open the ledger above ``user``.
+
+        At ``off`` and ``user`` this only records the level: no ledger module is
+        imported, no file is created, nothing is added to any turn.
+        """
+        cfg = self._config
+        if cfg is None:
+            return
+        level = cfg.capture if cfg.capture in ("off", "user", "conversation", "full") else "user"
+        if level in ("conversation", "full") and cfg.mode != "embedded":
+            logger.warning(
+                "YantrikDB capture=%s needs embedded mode (the ledger is embedded-only "
+                "for now); %s mode behaves as capture=user", level, cfg.mode,
+            )
+            level = "user"
+        self._capture = level
+        if level in ("conversation", "full"):
+            self._ledger = self._open_ledger(level)
+            if self._ledger is None:
+                # Never "nothing": without a ledger the main store keeps the user turn.
+                self._capture = "user"
+
+    def _open_ledger(self, level: str) -> Any:
+        """A ``Ledger`` on its own store file, or None (logged) when it cannot open."""
+        import dataclasses
+
+        from . import embedded as _embedded
+        from . import ledger as _ledger_mod
+
+        cfg = self._config
+        assert cfg is not None
+        main_path = cfg.db_path or _embedded._default_db_path()
+        path = cfg.ledger_path or _ledger_mod.default_ledger_path(main_path)
+        if os.path.abspath(path) == os.path.abspath(main_path):
+            logger.error(
+                "YantrikDB ledger_path is the main store (%s); the ledger must be a "
+                "separate file. capture falls back to 'user'.", path,
+            )
+            return None
+        limits = _ledger_mod.parse_capture_limits(cfg.capture_limits)
+        ledger_cfg = dataclasses.replace(
+            cfg, db_path=path, namespace=self._namespace,
+            # The ledger clips by role; the client-wide cap must not clip again.
+            max_text_len=max(cfg.max_text_len, max(limits.values()) + 512),
+        )
+        try:
+            client = _embedded.EmbeddedYantrikDBClient(ledger_cfg)
+        except YantrikDBError as e:
+            logger.error(
+                "YantrikDB ledger could not open %s (%s); capture falls back to 'user'.",
+                path, e,
+            )
+            return None
+        ledger = _ledger_mod.Ledger(
+            client, namespace=self._namespace, level=level, limits=limits,
+            scrub=self._scrub, span=self._write_span,
+            discard=lambda p, st, r: self._note_write(p, st, r), path=path,
+        )
+        ledger.on_forget.append(self._cascade_forgotten_session)
+        logger.info("YantrikDB ledger ready: capture=%s path=%s", level, path)
+        return ledger
+
+    def _cascade_forgotten_session(self, session_id: str, rids: list[str]) -> None:
+        """Hook for #162: forget main-store records derived from a forgotten session.
+
+        Nothing in the main store points at ledger records yet, so there is nothing
+        to cascade to. #162 adds the ``src`` pointers and fills this in.
+        """
+        logger.debug(
+            "YantrikDB forget_session %s: %d ledger records forgotten; no derived "
+            "records to cascade to yet (#162)", session_id, len(rids),
+        )
+
+    def forget_session(self, session_id: str) -> dict[str, Any]:
+        """Forget a session's ledger records (and, via the #162 hook, what derives from them)."""
+        if self._ledger is None:
+            return {"session_id": session_id, "forgotten": 0, "ledger": False}
+        if self._sync_thread and self._sync_thread.is_alive():
+            self._sync_thread.join(timeout=_SYNC_JOIN_SECS)
+        return dict(self._ledger.forget_session(session_id))
+
+    def _ledger_messages(
+        self, sid: str, messages: list[dict[str, Any]] | None, user: str, assistant: str,
+    ) -> list[dict[str, Any]]:
+        """A private copy of the turn's slice; a synthetic one when the host sent none."""
+        if messages:
+            return [dict(m) for m in messages if isinstance(m, dict)]
+        n = self._ledger_synthetic_turns.get(sid, 0) + 1
+        self._ledger_synthetic_turns[sid] = n
+        out = []
+        for role, content in (("user", user), ("assistant", assistant)):
+            if content:
+                out.append({"role": role, "content": content,
+                            "message_uid": f"synthetic:{sid}:{n}:{role}"})
+        return out
+
+    def _ledger_capture(
+        self, ledger: Any, sid: str, msgs: list[dict[str, Any]],
+        guard: Callable[[], bool] | None = None,
+    ) -> None:
+        try:
+            ledger.capture(sid, msgs, guard=guard)
+        except Exception as e:  # noqa: BLE001 - the ledger never breaks a turn
+            self._note_write("ledger", "unknown", f"error:{type(e).__name__}", settles=False)
+            logger.debug("YantrikDB ledger capture failed: %s", e)
+
+    def _ledger_reconcile(
+        self, ledger: Any, sid: str, msgs: list[dict[str, Any]], *,
+        reason: str, finalize: bool = False,
+    ) -> None:
+        try:
+            ledger.reconcile(sid, msgs, reason=reason, finalize=finalize)
+        except Exception as e:  # noqa: BLE001 - the ledger never breaks a hook
+            self._note_write("ledger", "unknown", f"error:{type(e).__name__}", settles=False)
+            logger.debug("YantrikDB ledger reconcile (%s) failed: %s", reason, e)
 
     def _check_namespace_scope(self) -> None:
         """Tell an empty scope apart from a healthy session.
@@ -2396,6 +2558,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._pending_conflicts = []
         self._pending_conflicts_last_poll = 0.0
         self._prior_assistant_by_session.clear()
+        self._ledger_synthetic_turns.clear()
+        if self._ledger is not None:
+            self._ledger.client.close()
+            self._ledger = None
         with self._client_lock:
             if self._client is not None:
                 self._client.close()
@@ -3054,8 +3220,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
         if self._breaker_open():
             self._note_write("sync", "discarded", "breaker-open")
             return
+        capture = self._capture
+        if capture == "off":
+            self._note_write("sync", "discarded", "capture-off")
+            return
+        ledger = self._ledger
         text = (user_content or "").strip()
-        if not text:
+        if not text and ledger is None:
             self._note_write("sync", "discarded", "empty")
             return
 
@@ -3079,6 +3250,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
         session_gen = self._session_generation
         snapshot_sid = self._session_id or session_id
         namespace = self._namespace
+        # #161: copied here, on the caller's thread, so the worker never reads a list
+        # the host goes on mutating. Only when a ledger exists: "user" copies nothing.
+        ledger_msgs = (
+            self._ledger_messages(snapshot_sid, messages, text, (assistant_content or "").strip())
+            if ledger is not None else []
+        )
 
         # Determine §10.1 carve-out before clearing the prior buffer.
         from . import extractor as _ext
@@ -3100,8 +3277,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
             # A transaction already inside the engine cannot be cancelled — it completes,
             # but nothing further is started after the session moved or the provider
             # began tearing down.
-            # 1. Existing whole-message store of the user turn.
-            if cfg.sync_user_messages and _live():
+            # 1. Existing whole-message store of the user turn. From capture=
+            # conversation upward the raw turn goes to the ledger instead (#161).
+            if text and capture == "user" and cfg.sync_user_messages and _live():
                 with self._write_span("sync.user") as note:
                     try:
                         clean, _ = self._scrub(text)
@@ -3137,7 +3315,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         logger.debug("YantrikDB sync_turn failed: %s", e)
 
             # 2. v0.5 Wave B — cheap-tier extraction.
-            if cfg.extraction_enabled and cfg.extraction_tier == "cheap" and _live():
+            if text and cfg.extraction_enabled and cfg.extraction_tier == "cheap" and _live():
                 self._extract_and_record(
                     text, speaker="user", namespace=namespace,
                     snapshot_sid=snapshot_sid, guard=_live,
@@ -3152,13 +3330,17 @@ class YantrikDBMemoryProvider(MemoryProvider):
             # 3. v0.7 Wave J — verbatim conversation buffer. Cheap, bounded,
             # survives Hermes compression so the exact last turns are always
             # recoverable via recent_turns / the optional surfaced block.
-            if cfg.conversation_buffer_enabled and _live():
+            if text and cfg.conversation_buffer_enabled and _live():
                 self._record_conversation_turns(
                     user_content=text,
                     assistant_content=(assistant_content or "").strip(),
                     namespace=namespace,
                     guard=_live,
                 )
+
+            # 4. #161 ledger: every message of the slice not yet captured, any role.
+            if ledger is not None and ledger_msgs and _live():
+                self._ledger_capture(ledger, snapshot_sid, ledger_msgs, guard=_live)
 
         if self._sync_thread and self._sync_thread.is_alive():
             self._sync_thread.join(timeout=_SYNC_JOIN_SECS)
@@ -4052,6 +4234,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # got no block because the recall missed its deadline, a recall from an
         # earlier miss still held the worker, or the breaker was open.
         payload["auto_recall"] = self._auto_recall_snapshot()
+        if self._ledger is not None:
+            payload["ledger"] = self._ledger.snapshot()
         payload["maintenance"] = {
             "consecutive_failures": self._maintenance_failures,
             "last_ok_at": (
@@ -5610,6 +5794,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return
         if self._sync_thread and self._sync_thread.is_alive():
             self._sync_thread.join(timeout=_SESSION_END_JOIN_SECS)
+        if self._ledger is not None:
+            # #161: whatever the per-turn path missed, then the final manifest.
+            self._ledger_reconcile(
+                self._ledger, self._session_id,
+                [dict(m) for m in messages or [] if isinstance(m, dict)],
+                reason="session-end", finalize=True,
+            )
         if not self._config.auto_think_on_session_end:
             return
         self._run_maintenance(reason="session-end")
@@ -5891,6 +6082,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
         """
         if self._cron_skipped or self._client is None:
             return ""
+        if self._ledger is not None and messages:
+            # #161: everything compression is about to discard reaches the ledger,
+            # on the write thread, behind any turn write still running.
+            self._schedule_ledger_reconcile(messages, reason="compress")
         if self._breaker_open():
             return ""
         if not messages:
@@ -5955,6 +6150,20 @@ class YantrikDBMemoryProvider(MemoryProvider):
         except YantrikDBError as e:
             logger.debug("YantrikDB on_pre_compress failed: %s", e)
             return ""
+
+    def _schedule_ledger_reconcile(self, messages: list[dict[str, Any]], *, reason: str) -> None:
+        ledger = self._ledger
+        sid = self._session_id
+        msgs = [dict(m) for m in messages if isinstance(m, dict)]
+        prev = self._sync_thread
+
+        def _run() -> None:
+            if prev is not None and prev.is_alive():
+                prev.join(timeout=_SESSION_END_JOIN_SECS)
+            self._ledger_reconcile(ledger, sid, msgs, reason=reason)
+
+        self._sync_thread = threading.Thread(target=_run, daemon=True, name="yantrikdb-sync")
+        self._sync_thread.start()
 
     def _compose_compression_gist(self, middle: list[dict[str, Any]]) -> str:
         """Distill the middle of a conversation into a single-line gist.
@@ -6231,6 +6440,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
         client = self._client
         namespace = self._namespace
         session_id = self._session_id
+        ledger = self._ledger
         child_uid = kwargs.get("child_message_uid")
         metadata = {
             "source": "hermes_delegation",
@@ -6279,6 +6489,17 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     note("unknown", "error")
                     self._record_failure()
                     logger.debug("YantrikDB on_delegation failed: %s", e)
+            if ledger is not None:
+                # #161: the delegation is part of the conversation; the ledger keeps
+                # it as a `delegate` record (scrubbed and clipped there).
+                try:
+                    ledger.record_delegation(
+                        session_id, task, result, child_session_id=child_session_id,
+                        child_message_uid=child_uid if isinstance(child_uid, str) else "",
+                    )
+                except Exception as e:  # noqa: BLE001 - the ledger never breaks a hook
+                    self._note_write("ledger", "unknown", f"error:{type(e).__name__}", settles=False)
+                    logger.debug("YantrikDB ledger delegation failed: %s", e)
 
         threading.Thread(
             target=_run, daemon=True, name="yantrikdb-delegation",
@@ -6445,9 +6666,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 self._write_inflight[path] = self._write_inflight.get(path, 0) + 1
             elif settles and self._write_inflight.get(path):
                 self._write_inflight[path] -= 1
-        if state == "persisted":
+        if state == "persisted" and not path.startswith("ledger"):
             # A record now exists (or may exist, for keyed reuse) in the write
             # target; the "this scope is empty" hint must be re-established.
+            # Ledger writes go to their own store (#161) and say nothing about it.
             self._invalidate_scope()
 
     @contextlib.contextmanager

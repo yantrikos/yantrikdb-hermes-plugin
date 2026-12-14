@@ -5,6 +5,54 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 
 ## [Unreleased] — lifecycle request identity, serialised maintenance, turn recall
 
+### Added — #161: whole conversations in a ledger (`capture`)
+
+- **One setting, `capture`** (`YANTRIKDB_CAPTURE`): `off | user | conversation |
+  full`. **The default stays `user`, exactly the previous behaviour**: the ledger
+  module is not loaded, no file is created and no turn does any extra work.
+  Unknown values read as `user`.
+- **The ledger is a separate store file**, `yantrikdb-ledger.db` beside the main
+  store (`ledger_path` / `YANTRIKDB_LEDGER_PATH`), opened through a second embedded
+  client. One record per message, any role: scrubbed text, `domain="turn"`,
+  `created_at` from the message's own timestamp when the host sends one, metadata
+  `{kind: "turn", session_id, seq, pos, role, message_uid?, ikey, tool?,
+  tool_calls?, clipped?, redactions}`. Provenance per role: user `source=user`
+  (0.8), assistant `source=inference` (0.5), tool output `source=document` (0.7).
+- **`conversation`** keeps user and assistant messages; tool results are skipped
+  and counted (`ledger.tool|discarded|conversation-level`) until receipts and
+  mentions (#164) land. **`full`** also keeps the scrubbed, clipped tool output.
+  From `conversation` upward the main store stops collecting raw user turns;
+  extraction and the conversation buffer are unchanged, and existing records are
+  untouched.
+- **Order: scrub → (#164 seam) → clip → write.** The scrubber runs on the whole
+  message, fails closed (`ledger.<role>|failed|scrub-error`, nothing written) and
+  also scrubs the tool command kept in metadata. `capture_limits`
+  (`YANTRIKDB_CAPTURE_LIMITS`, default `user:25000,assistant:12000,tool:4000`)
+  keeps head 60% and tail 40% around a marker stating the original length.
+- **Hooks.** `sync_turn` writes every message of the slice not yet captured (tool
+  results paired with their calls by `tool_call_id`) on the existing write thread;
+  `on_pre_compress` and `on_session_end` reconcile (write anything missed, stamp
+  `compressed_at_seq`, finalise the manifest digest and counts); `on_delegation`
+  adds a `delegate` record.
+- **Sessions:** a manifest per session (`fact_key = session/<id>`, or
+  `session/<slug>-<hash>` when the id is outside the engine's key grammar); every
+  turn links to it (`custom:in_session`). `Ledger.session_turns(id)` reads a
+  session back in order.
+- **Idempotent:** keyed on the host's `message_uid`, else a hash of session,
+  position and role; keys already written are reloaded from the manifest, and the
+  engine idempotency key is used where the embedder supports it. Replays write
+  nothing new.
+- **`forget_session(session_id)`** removes a session's records and manifest and
+  calls the `on_forget` hooks; the cascade to derived main-store records is #162.
+- **Embedded only for now.** In HTTP mode, `capture` above `user` logs one warning
+  and behaves as `user`. A ledger that cannot open falls back to `user` too.
+- `EmbeddedYantrikDBClient.remember` gains `source`, `certainty` and `created_at`
+  (forwarded only when set); new thin wrappers `link` and `fact_key_heads`.
+- `benchmarks/longmemeval_retrieval.py` ranks sessions from the ledger lane
+  (`ledger_ranked`), records per-turn ingest cost and, with `--replay N`, the
+  records a replay adds; `metrics.py --ranked` and `paired.py --a-col/--b-col`
+  score another ranked column.
+
 ### Added — #160: secrets are scrubbed before every write
 
 - **Every path that writes text runs `yantrikdb.scrub` first**, in the fixed
