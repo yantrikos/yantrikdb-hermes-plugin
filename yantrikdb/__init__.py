@@ -1550,11 +1550,14 @@ def _dedupe_and_rank_results(
     result_sets: list[list[dict[str, Any]]],
     *,
     limit: int,
+    by_rerank_score: bool = False,
 ) -> list[dict[str, Any]]:
     """Merge recall results from scoped + shared namespaces.
 
     Prefer the first occurrence of the same rid/text so owner-scoped results win
-    ties over base-namespace fallback results, then rank by score.
+    ties over base-namespace fallback results, then rank by score. Reranked sets
+    are ranked by ``rerank_score`` instead: their order is the cross-encoder's,
+    not the score's, and its logits for one query compare across namespaces.
     """
     seen: set[str] = set()
     merged: list[dict[str, Any]] = []
@@ -1570,7 +1573,11 @@ def _dedupe_and_rank_results(
         raw = r.get("score")
         return float(raw) if isinstance(raw, (int, float)) else 0.0
 
-    merged.sort(key=_score, reverse=True)
+    def _rerank_score(r: dict[str, Any]) -> float:
+        raw = r.get("rerank_score")
+        return float(raw) if isinstance(raw, (int, float)) else -math.inf
+
+    merged.sort(key=_rerank_score if by_rerank_score else _score, reverse=True)
     return merged[:limit]
 
 
@@ -1995,6 +2002,37 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 "description": "Default max results for recall.",
                 "default": "10",
                 "env_var": "YANTRIKDB_TOP_K",
+            },
+            {
+                "key": "recall_rerank",
+                "description": (
+                    "Rerank the recall tool's results with a cross-encoder "
+                    "(ms-marco-MiniLM-L6-v2, int8 ONNX): roughly 0.3-1 s per call, "
+                    "better first hits. Needs the [rerank] extra and a one-time "
+                    "model download from Hugging Face; without them the tool "
+                    "returns plain recall marked reranked=false. The automatic "
+                    "per-turn memory block never reranks. Embedded mode only."
+                ),
+                "default": "true",
+                "env_var": "YANTRIKDB_RECALL_RERANK",
+            },
+            {
+                "key": "rerank_max_tokens",
+                "description": (
+                    "Tokens of each (query, memory) pair the cross-encoder reads; "
+                    "a longer memory is scored by its head. 32-512."
+                ),
+                "default": "256",
+                "env_var": "YANTRIKDB_RERANK_MAX_TOKENS",
+            },
+            {
+                "key": "rerank_pool",
+                "description": (
+                    "Candidates the cross-encoder scores per recall (1-200). "
+                    "Read by the engine once per process."
+                ),
+                "default": "50",
+                "env_var": "YANTRIKDB_RERANK_POOL",
             },
             {
                 "key": "auto_recall_deadline_ms",
@@ -2725,8 +2763,42 @@ class YantrikDBMemoryProvider(MemoryProvider):
         expand_entities: bool = False,
         time_window: tuple[float, float] | None = None,
     ) -> list[dict[str, Any]]:
+        """Plain recall across the scoped and fallback namespaces.
+
+        Takes no rerank switch on purpose: the automatic per-turn recall and
+        every other internal reader come through here, and none of them can
+        afford a cross-encoder pass. Only ``_do_recall`` reranks.
+        """
+        return self._recall_namespaces(
+            query, top_k=top_k, domain=domain,
+            include_superseded=include_superseded, as_of=as_of,
+            expand_entities=expand_entities, time_window=time_window,
+        )[0]
+
+    def _recall_namespaces(
+        self,
+        query: str,
+        *,
+        top_k: int,
+        domain: str | None = None,
+        include_superseded: bool = False,
+        as_of: float | None = None,
+        expand_entities: bool = False,
+        time_window: tuple[float, float] | None = None,
+        rerank: bool = False,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Recall across namespaces; also says whether every set was reranked."""
         client = self._require_client()
         extra: dict[str, Any] = {}
+        # Only a backend that takes the switch is asked (HTTP does not: the
+        # server would ignore it), and never for historical recall, which has
+        # no rerank stage.
+        use_rerank = (
+            rerank and as_of is None
+            and getattr(client, "supports_rerank", False) is True
+        )
+        if use_rerank:
+            extra["rerank"] = True
         if include_superseded:
             extra["include_superseded"] = True
         if expand_entities:
@@ -2735,31 +2807,35 @@ class YantrikDBMemoryProvider(MemoryProvider):
             extra["as_of"] = as_of
         if time_window is not None and getattr(client, "supports_time_window", False):
             extra["time_window"] = time_window
-        scoped = client.recall(
+        resp = client.recall(
             query,
             namespace=self._namespace,
             top_k=top_k,
             domain=domain,
             **extra,
-        ).get("results", []) or []
+        )
+        reranked = use_rerank and bool(resp.get("reranked"))
+        scoped = resp.get("results", []) or []
         fallback_sets: list[list[dict[str, Any]]] = []
         for namespace in self._fallback_recall_namespaces():
-            fallback_sets.append(
-                client.recall(
-                    query,
-                    namespace=namespace,
-                    top_k=top_k,
-                    domain=domain,
-                    # The same window applies to every namespace: an as_of recall that
-                    # silently returns CURRENT records from a fallback namespace looks
-                    # complete and is not (#125 H1 — the fallback loop dropped the
-                    # as_of/include_superseded kwargs the scoped call above passes).
-                    **extra,
-                ).get("results", []) or [],
+            resp = client.recall(
+                query,
+                namespace=namespace,
+                top_k=top_k,
+                domain=domain,
+                # The same window applies to every namespace: an as_of recall that
+                # silently returns CURRENT records from a fallback namespace looks
+                # complete and is not (#125 H1 — the fallback loop dropped the
+                # as_of/include_superseded kwargs the scoped call above passes).
+                **extra,
             )
+            reranked = reranked and bool(resp.get("reranked"))
+            fallback_sets.append(resp.get("results", []) or [])
         if not fallback_sets:
-            return scoped[:top_k]
-        return _dedupe_and_rank_results([scoped, *fallback_sets], limit=top_k)
+            return scoped[:top_k], reranked
+        return _dedupe_and_rank_results(
+            [scoped, *fallback_sets], limit=top_k, by_rerank_score=reranked,
+        ), reranked
 
     # -- Prompt / prefetch -----------------------------------------------
 
@@ -3856,7 +3932,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 else float("inf")
             )
             time_window = (start, end)
-        results = self._recall_with_base_fallback(
+        # Cross-encoder rerank (embedded engine 0.26.0+ with the [rerank] extra).
+        # This tool only: the automatic per-turn recall never reranks.
+        results, reranked = self._recall_namespaces(
             query,
             top_k=min(engine_top_k, 50),
             domain=args.get("domain"),
@@ -3864,6 +3942,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
             as_of=parsed_as_of,
             expand_entities=bool(args.get("expand_entities", False)),
             time_window=time_window,
+            rerank=bool(self._config and self._config.recall_rerank),
         )
         if not include_candidates:
             results = [
@@ -3944,10 +4023,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 if boost > 0.0 and rid:
                     boost_by_rid[rid] = boost
             if boost_by_rid:
+                # Reranked results are in cross-encoder order, which `score`
+                # does not follow; the boost is added to the order's own key.
+                base_key = "rerank_score" if reranked else "score"
                 results = sorted(
                     results,
                     key=lambda r: (
-                        _coerce_float(r.get("score"), default=0.0)
+                        _coerce_float(r.get(base_key), default=0.0)
                         + boost_by_rid.get(str(r.get("rid") or ""), 0.0)
                     ),
                     reverse=True,
@@ -3977,6 +4059,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
             role = _record_role(r)
             if role:
                 dated["role"] = role
+            if r.get("rerank_score") is not None:
+                # The cross-encoder's logit: what this list is ordered by.
+                dated["rerank_score"] = r.get("rerank_score")
             compact.append({
                 "rid": rid,
                 "text": r.get("text"),
@@ -4003,7 +4088,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 # Explainable recall — server returns a list of reasons per result.
                 "why_retrieved": why,
             })
-        return json.dumps({"count": len(compact), "results": compact})
+        return json.dumps({"count": len(compact), "reranked": reranked, "results": compact})
 
     def _do_forget(self, args: dict[str, Any]) -> str:
         rid = (args.get("rid") or "").strip()

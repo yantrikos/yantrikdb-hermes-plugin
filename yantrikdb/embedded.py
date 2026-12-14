@@ -33,6 +33,7 @@ from typing import Any
 from . import (
     embedders as _embedders_mod,  # noqa: F401 — register submodule for test patching; heavy deps inside the loader classes remain lazy
 )
+from . import reranker
 from .client import (
     YantrikDBClientError,
     YantrikDBConfig,
@@ -415,6 +416,9 @@ class EmbeddedYantrikDBClient:
     """
 
     supports_time_window = True
+    # recall(rerank=True) is accepted; whether it reranks depends on the engine
+    # (set_reranker, 0.26.0+) and the [rerank] extra, and the response says so.
+    supports_rerank = True
 
     def __init__(self, config: YantrikDBConfig) -> None:
         self.config = config
@@ -423,6 +427,13 @@ class EmbeddedYantrikDBClient:
 
         db_path = config.db_path or _default_db_path()
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+
+        # The engine reads its rerank pool from the environment once per
+        # process, so it is handed over before any engine of this process
+        # can read it. The model itself is loaded on the first explicit
+        # recall (see _rerank_ready), not here.
+        if config.recall_rerank:
+            reranker.apply_pool(config.rerank_pool)
 
         # Reuse an already-open engine for this database + embedder when one
         # exists in this process (see the cache notes above). Checked BEFORE
@@ -826,6 +837,7 @@ class EmbeddedYantrikDBClient:
         include_consolidated: bool = False,
         expand_entities: bool = False,
         time_window: tuple[float, float] | None = None,
+        rerank: bool = False,
     ) -> dict[str, Any]:
         # Two read knobs the engine has had for a long time and the client never
         # exposed:
@@ -858,6 +870,14 @@ class EmbeddedYantrikDBClient:
             extra["include_consolidated"] = True
         if expand_entities:
             extra["expand_entities"] = True
+        # Rerank: the explicit recall tool asks for it, nothing else does.
+        # Historical recall (`recall_as_of`) has no rerank stage, so it stays
+        # plain. Every way rerank can be unavailable (old engine, no [rerank]
+        # extra, model not downloadable) answers plain recall with
+        # `reranked: false`, never an error.
+        reranked = bool(rerank) and as_of is None and self._rerank_ready()
+        if reranked:
+            extra["rerank"] = True
         try:
             if as_of is not None:
                 results = self._db.recall_as_of(
@@ -883,7 +903,28 @@ class EmbeddedYantrikDBClient:
         except Exception as e:
             raise _map_engine_error("recall", e) from e
         items = list(results) if results else []
-        return {"results": items, "total": len(items)}
+        if not rerank:
+            return {"results": items, "total": len(items)}
+        # The engine falls back to plain order when the reranker fails, and
+        # then leaves `rerank_score` unset on every hit.
+        if reranked and items:
+            reranked = any(r.get("rerank_score") is not None for r in items)
+        return {"results": items, "total": len(items), "reranked": reranked}
+
+    def _rerank_ready(self) -> bool:
+        """Attach the cross-encoder to this engine on first use.
+
+        Lazy rather than at engine open: loading the model can mean a
+        download, and a host that never calls the recall tool should neither
+        wait for it nor hold it in memory.
+        """
+        try:
+            return reranker.ensure_attached(
+                self._db, reranker.clamp_tokens(self.config.rerank_max_tokens),
+            )
+        except Exception as e:  # noqa: BLE001 - rerank is optional; recall is not
+            logger.debug("YantrikDB rerank attach failed: %s", e)
+            return False
 
     def forget(self, rid: str) -> dict[str, Any]:
         try:

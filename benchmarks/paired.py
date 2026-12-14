@@ -53,7 +53,7 @@ def main():
         groups["overall"].append(q)
         groups[a[q]["type"]].append(q)
     print(f"A={sys.argv[1]}  B={sys.argv[2]}  n={len(qids)}")
-    for metric, k in (("any", 1), ("any", 5), ("all", 5), ("all", 10)):
+    for metric, k in (("any", 1), ("any", 5), ("any", 10), ("all", 5), ("all", 10)):
         for g in ("overall", "multi-session", "temporal-reasoning", "knowledge-update", "single-session-preference"):
             qs = groups[g]
             wa = sum(hit(a[q], metric, k) and not hit(b[q], metric, k) for q in qs)

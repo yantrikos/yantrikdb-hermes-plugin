@@ -5,6 +5,61 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 
 ## [Unreleased] — lifecycle request identity, serialised maintenance, turn recall
 
+### Added — cross-encoder rerank for the recall tool (`recall_rerank`)
+
+- **`yantrikdb_recall` reranks by default.** The embedded engine (0.26.0+) takes
+  its top `rerank_pool` candidates (default 50) and reorders them with a
+  cross-encoder attached through `set_reranker`: `cross-encoder/ms-marco-MiniLM-L6-v2`,
+  the int8 ONNX export for the CPU. This is ported from yantrikdb-mcp, so it is the
+  same model, the same scoring and the same 256-token cap per (query, memory) pair
+  (`rerank_max_tokens`).
+- **Why 256 and not 128.** At pool 50, 128 tokens tied 256 on LongMemEval-S (p = 1
+  on every metric) and was 22-49% faster. But LongMemEval's records are single
+  short turns. On a copy of a real store (200 questions), 128 lost: 14 losses
+  against 4 wins, -5.0 points, p = 0.031. Every loss was a record of about
+  700-1,900 characters. The ledger keeps long assistant turns like those, so the
+  default is 256 and operators can lower it.
+- **Measured** on LongMemEval-S through the provider hooks
+  (`benchmarks/longmemeval_retrieval.py`, a seeded 150 questions with 144
+  answerable, paired with `benchmarks/paired.py`), with rerank on at 256 tokens
+  against off:
+  - any@1 rose from 86.1 to 93.1 (12 wins, 2 losses, p = 0.013).
+  - any@5 and any@10 rose from 98.6 to 99.3.
+  - all@5 rose from 88.2 to 95.1 (p = 0.006).
+  - all@10 rose from 94.4 to 98.6 (p = 0.031).
+  - Tool-call latency, measured sequentially on a 16-core desktop: p50 382 ms and
+    p95 454 ms, against 62 ms and 91 ms without rerank. The first call takes about
+    1.4 s because it loads the model.
+  - The automatic block is unchanged (prefetch p95 60 ms against 53 ms).
+- **Only the tool reranks.** The automatic per-turn recall (`prefetch`, 250 ms
+  deadline) never asks for it. `_recall_with_base_fallback`, which every internal
+  reader uses, has no rerank switch.
+- **The model loads lazily**, on the first explicit recall and not at engine open.
+  Startup never waits on a download, and a host that never calls the tool never
+  loads the model. One model is loaded per process and attached once per engine.
+- **Optional extra `[rerank]`** (`onnxruntime`, `huggingface-hub`, `tokenizers`,
+  `numpy`; no torch; bounded and with the android/emscripten marker, like
+  `[sentence-transformers]`). The first use downloads the model from the Hugging
+  Face Hub (about 23 MB) into the HF cache.
+- **It falls back softly and says so.** The tool output has a new `reranked` field
+  (and `rerank_score` per result when reranked). Recall stays plain with
+  `reranked: false`, never an error, in these cases:
+  - the extra is missing (logged once, with the install command);
+  - the engine has no `set_reranker`;
+  - the model cannot be loaded (logged; retried after 10 minutes);
+  - the engine's own rerank fell back;
+  - the recall uses `as_of`;
+  - the backend is HTTP. yantrikdb-server's `/v1/recall` has no rerank field, so
+    the plugin sends nothing.
+- **Fallback namespaces** (owner scoping, shared brain, packs) are merged by
+  `rerank_score` when reranked, because their `score` order is not the reranked
+  order. The self-tuning boost is added to `rerank_score` in that case.
+- **Settings:** `recall_rerank` / `YANTRIKDB_RECALL_RERANK` (default `true`),
+  `rerank_max_tokens` / `YANTRIKDB_RERANK_MAX_TOKENS` (default 256, range 32-512)
+  and `rerank_pool` / `YANTRIKDB_RERANK_POOL` (default 50). The engine reads the
+  pool from the environment once per process, so the plugin sets it before it opens
+  the engine.
+
 ### Added — #161: whole conversations in a ledger (`capture`)
 
 - **One setting, `capture`** (`YANTRIKDB_CAPTURE`): `off | user | conversation |

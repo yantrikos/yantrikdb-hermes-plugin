@@ -73,6 +73,18 @@ dev = [
 sentence-transformers = [
   "sentence-transformers>=2.7,<6.0.0; sys_platform != 'android' and sys_platform != 'emscripten'",
 ]
+# Cross-encoder rerank for the recall tool (yantrikdb/reranker.py; on by
+# default, YANTRIKDB_RECALL_RERANK=false turns it off). Without this extra the
+# tool returns plain recall marked `reranked: false`. numpy and tokenizers
+# already come with model2vec; onnxruntime and huggingface-hub are what this
+# adds (no torch). Same platform marker as above, for the same reason:
+# onnxruntime ships no wheels for android or emscripten.
+rerank = [
+  "onnxruntime>=1.17,<2.0.0; sys_platform != 'android' and sys_platform != 'emscripten'",
+  "huggingface-hub>=0.20,<3.0.0; sys_platform != 'android' and sys_platform != 'emscripten'",
+  "tokenizers>=0.15,<1.0.0; sys_platform != 'android' and sys_platform != 'emscripten'",
+  "numpy>=1.24,<3.0.0; sys_platform != 'android' and sys_platform != 'emscripten'",
+]
 
 [project.urls]
 Homepage = "https://github.com/yantrikos/yantrikdb-hermes-plugin"

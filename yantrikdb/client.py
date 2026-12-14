@@ -424,6 +424,30 @@ class YantrikDBConfig:
     # opt in (per-call recall arg also overrides this).
     recall_includes_candidates: bool = False
 
+    # Cross-encoder rerank for the explicit recall tool (yantrikdb_recall).
+    #
+    # The engine (0.26.0+) reorders its top `rerank_pool` candidates with an
+    # attached cross-encoder (yantrikdb/reranker.py: ms-marco-MiniLM-L6-v2,
+    # int8 ONNX). On LongMemEval-S that lifts any@1 from 86.8 to 92.8 for
+    # about 0.4 s per call on a 16-core desktop. Only the tool reranks: the
+    # automatic per-turn recall (prefetch, 250 ms deadline) never does.
+    #
+    # On by default. Needs the optional [rerank] extra and a one-time model
+    # download from the Hugging Face Hub; without either, the tool returns
+    # plain recall marked `reranked: false` (logged once). Embedded mode
+    # only: yantrikdb-server's /v1/recall has no rerank field, so over HTTP
+    # nothing is sent and results are `reranked: false`.
+    recall_rerank: bool = True
+    # Tokens per (query, record) pair; a longer record is scored by its head.
+    # 256, not 128: 128 tied on LongMemEval (short single-turn records) but
+    # lost on a copy of a real store (14 losses / 4 wins, p = 0.031), on
+    # records of ~700-1,900 characters. Lower it to trade quality for speed.
+    rerank_max_tokens: int = 256
+    # Candidates the cross-encoder scores. The engine reads this through
+    # YANTRIKDB_RERANK_POOL once per process, so the first engine opened in a
+    # process fixes it for every store in that process.
+    rerank_pool: int = 50
+
     # v0.5.0+ Wave E — cross-agent shared brain (OPT-IN, default off).
     #
     # A user's coding agent learns "Pranab prefers tabs"; their WhatsApp
@@ -704,6 +728,13 @@ class YantrikDBConfig:
                 _profile_env("YANTRIKDB_RECALL_INCLUDES_CANDIDATES"),
                 default=False,
             ),
+            recall_rerank=_parse_bool(
+                _profile_env("YANTRIKDB_RECALL_RERANK"), default=True,
+            ),
+            rerank_max_tokens=_parse_int(
+                _profile_env("YANTRIKDB_RERANK_MAX_TOKENS"), 256,
+            ),
+            rerank_pool=_parse_int(_profile_env("YANTRIKDB_RERANK_POOL"), 50),
             shared_brain_namespace=_profile_env(
                 "YANTRIKDB_SHARED_BRAIN_NAMESPACE", "",
             ).strip(),
@@ -1060,6 +1091,9 @@ class YantrikDBClient:
     """
 
     supports_time_window = False
+    # yantrikdb-server's RecallRequest has no rerank field (its rerank stage is
+    # an identity seam), so the provider never asks this backend to rerank.
+    supports_rerank = False
 
     def __init__(self, config: YantrikDBConfig, session: Session | None = None):
         self.config = config

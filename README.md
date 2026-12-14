@@ -320,6 +320,43 @@ HF_HUB_OFFLINE=1
 
 Without these, sentence-transformers / huggingface_hub output can pollute the agent's own stdout stream.
 
+### Optional: cross-encoder rerank for the recall tool
+
+The `yantrikdb_recall` tool reranks its results with a cross-encoder
+(`cross-encoder/ms-marco-MiniLM-L6-v2`, the int8 ONNX export for your CPU): the
+engine (0.26.0+) takes its top 50 candidates and reorders them by how well each
+one answers the query. It is **on by default** and needs one optional extra:
+
+```bash
+pip install 'yantrikdb-hermes-plugin[rerank]'   # onnxruntime + huggingface-hub (no torch)
+```
+
+- **First use downloads the model** from the Hugging Face Hub (`tokenizer.json` and
+  one ONNX file, about 23 MB) into the HF cache, on the first recall tool call, not
+  at startup. After that it loads from the cache. Offline hosts can warm the cache
+  once and then set `HF_HUB_OFFLINE=1`.
+- **It never breaks recall.** Without the extra, with an older engine, in HTTP mode
+  (yantrikdb-server has no rerank stage) or when the download fails, the tool
+  returns plain recall with `"reranked": false`. The reason is logged once. A
+  failed download is retried after 10 minutes.
+- **Only the tool reranks.** The automatic memory block that each turn gets
+  (`prefetch`, 250 ms deadline) never does.
+- **Cost:** on a 16-core desktop, measured sequentially, about 0.4 s per tool call
+  (p50 382 ms, p95 454 ms, against 62 / 91 ms without rerank). The first call takes
+  about 1.4 s because it loads the model. Expect more on smaller CPUs.
+- **Settings:** `YANTRIKDB_RECALL_RERANK=false` turns it off.
+  `YANTRIKDB_RERANK_MAX_TOKENS` (default 256) sets the tokens read per (query,
+  memory) pair. 128 is faster and ties on short memories, but it loses on memories
+  of roughly 700-1,900 characters. `YANTRIKDB_RERANK_POOL` (default 50) sets the number of candidates
+  scored; the engine reads it once per process.
+- Reranked results carry `rerank_score` (the cross-encoder's logit, which sets the
+  order); `score` is still the engine's own score.
+
+On LongMemEval-S (500 questions) reranking lifts recall any@1 from 86.8 to 92.8 on the
+raw engine. Through this plugin's recall tool (`benchmarks/longmemeval_retrieval.py`)
+on a seeded 150 questions (144 answerable) it lifts any@1 from 86.1 to 93.1 (12 wins
+against 2 losses, p = 0.013), all@5 from 88.2 to 95.1 and all@10 from 94.4 to 98.6.
+
 ## Install (alternative — HTTP backend, for HA cluster setups)
 
 If you run multiple Hermes instances that need to share one memory store, or you want HA via raft:
