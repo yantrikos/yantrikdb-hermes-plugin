@@ -1916,7 +1916,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # serves the next turn's confirmation carve-out. Idle without a ledger.
         self._src_binder = _prov.SourceBinder()
         self._prior_assistant_src: dict[str, dict[str, Any] | None] = {}
-        self._cascade_counts: dict[str, int] = {}
+        # Per forgotten session: {"forgotten", "failed", "complete"} of the cascade.
+        self._cascade_counts: dict[str, dict[str, Any]] = {}
 
     # -- Identity ---------------------------------------------------------
 
@@ -2442,30 +2443,45 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._src_binder.forget_session(session_id)
         client = self._client
         forgotten = 0
+        failed = 0
+        # Without a client nothing could be scanned: report the cascade as incomplete
+        # rather than as "nothing derived" (a privacy operation must not overstate).
+        complete = client is not None
         if client is not None:
             namespaces = [self._namespace]
             shared = self._shared_brain_namespace()
             if shared and shared != self._namespace:
                 namespaces.append(shared)
             for ns in namespaces:
-                for rid in self._derived_rids(client, ns, session_id):
+                rids, scanned = self._derived_rids(client, ns, session_id)
+                complete = complete and scanned
+                for rid in rids:
                     try:
                         if client.forget(rid).get("found"):
                             forgotten += 1
                     except YantrikDBError as e:
+                        failed += 1
                         logger.warning(
                             "YantrikDB forget_session %s: derived record %s not forgotten: %s",
                             session_id, rid, e,
                         )
-        self._cascade_counts[session_id] = forgotten
+        complete = complete and failed == 0
+        self._cascade_counts[session_id] = {
+            "forgotten": forgotten, "failed": failed, "complete": complete,
+        }
+        if failed:
+            self._src_binder.count("cascade.failed", failed)
         self._src_binder.count("cascade.forgotten", forgotten)
         logger.info(
             "YantrikDB forget_session %s: %d ledger records, %d derived records forgotten",
             session_id, len(rids), forgotten,
         )
 
-    def _derived_rids(self, client: Any, namespace: str, session_id: str) -> list[str]:
-        """Rids in ``namespace`` whose ``metadata.src.session_id`` is ``session_id``."""
+    def _derived_rids(
+        self, client: Any, namespace: str, session_id: str,
+    ) -> tuple[list[str], bool]:
+        """``(rids, complete)``: rids in ``namespace`` whose ``metadata.src.session_id``
+        is ``session_id``; ``complete`` is False when the scan stopped on an error."""
         out: list[str] = []
         cursor: str | None = None
         while True:
@@ -2473,7 +2489,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 page = client.list_records(namespace=namespace, limit=500, since_rid=cursor)
             except (YantrikDBError, AttributeError) as e:
                 logger.warning("YantrikDB forget_session scan of %s failed: %s", namespace, e)
-                return out
+                return out, False
             records = page.get("records") or []
             for r in records:
                 md = r.get("metadata") or {}
@@ -2488,7 +2504,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     out.append(str(r["rid"]))
             cursor = page.get("next_cursor")
             if not cursor or not records:
-                return out
+                return out, True
 
     def forget_session(self, session_id: str) -> dict[str, Any]:
         """Forget a session's ledger records and every main-store record derived from it."""
@@ -2498,7 +2514,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
             self._sync_thread.join(timeout=_SYNC_JOIN_SECS)
         self._cascade_counts.pop(session_id, None)
         out = dict(self._ledger.forget_session(session_id))
-        out["derived_forgotten"] = self._cascade_counts.pop(session_id, 0)
+        # No entry means the on_forget hook did not finish: say so, never report 0.
+        cascade = self._cascade_counts.pop(
+            session_id, {"forgotten": 0, "failed": 0, "complete": False})
+        out["derived_forgotten"] = cascade["forgotten"]
+        out["derived_failed"] = cascade["failed"]
+        out["derived_complete"] = cascade["complete"]
         return out
 
     # -- Derived-memory provenance (#162) ----------------------------------

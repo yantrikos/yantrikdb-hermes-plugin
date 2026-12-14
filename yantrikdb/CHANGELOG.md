@@ -43,12 +43,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   turn was clipped). It runs when a derived memory is written or bound and on every
   `include_source` resolution; `yantrikdb_stats` reports the counts under
   `provenance` (`check.*`, `src.attached`, `src.pending`, `src.bound`,
-  `src.unbound`, `cascade.forgotten`).
+  `src.unbound`, `cascade.forgotten`, `cascade.failed`).
 - **Forgetting a session cascades.** `forget_session` (through the ledger's
   `on_forget` hook) also forgets every main-store record whose `src.session_id`
   matches, in the agent's namespace and the agent's own shared-brain mirrors, and
-  reports `derived_forgotten`. Records written at `capture=user` have no `src` and
-  are not touched.
+  reports `derived_forgotten`. When the scan stops on an error or a record cannot be
+  forgotten, it says so: `derived_complete` is false and `derived_failed` counts the
+  records left behind, so a partial cascade never reads as a finished one. Records
+  written at `capture=user` have no `src` and are not touched.
 - The ledger gains `source(session_id, ikey)`, `get_turn(rid)`, `last_key(...)`
   and `delegation_key(...)`; receipts (#164) will be linked `derived_from` their
   tool turn at the seam in `Ledger._write`.

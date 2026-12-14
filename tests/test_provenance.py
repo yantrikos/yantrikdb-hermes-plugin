@@ -273,6 +273,41 @@ def test_forget_session_cascades_to_derived_records(make_provider):
     assert keep_rid in left and unrelated["rid"] in left
     assert p._client.get_memory(keep_rid)["metadata"]["src"]["session_id"] == "keep"
     assert p._src_binder.snapshot()["counts"]["cascade.forgotten"] == len(derived)
+    assert res["derived_failed"] == 0 and res["derived_complete"] is True
+
+
+@_needs_engine
+def test_cascade_reports_a_failed_scan_as_incomplete(make_provider, monkeypatch, provider_module):
+    p = make_provider(capture="conversation", extraction_enabled=False)
+    _remember(p, "PR 412 merged at commit 3f2a9c1")
+    _turn(p, _exchange())
+
+    def broken(**_kw):
+        raise provider_module.YantrikDBError("scan failed")
+
+    monkeypatch.setattr(p._client, "list_records", broken)
+    res = p.forget_session("S1")
+    assert res["derived_complete"] is False
+    assert res["derived_forgotten"] == 0
+
+
+@_needs_engine
+def test_cascade_reports_a_record_it_could_not_forget(make_provider, monkeypatch, provider_module):
+    p = make_provider(capture="conversation", extraction_enabled=False)
+    rid = _remember(p, "PR 412 merged at commit 3f2a9c1")
+    _turn(p, _exchange())
+    real_forget = p._client.forget
+
+    def forget(r, *a, **kw):
+        if r == rid:
+            raise provider_module.YantrikDBError("locked")
+        return real_forget(r, *a, **kw)
+
+    monkeypatch.setattr(p._client, "forget", forget)
+    res = p.forget_session("S1")
+    assert res["derived_failed"] == 1
+    assert res["derived_complete"] is False
+    assert p._src_binder.snapshot()["counts"]["cascade.failed"] == 1
 
 
 @_needs_engine
