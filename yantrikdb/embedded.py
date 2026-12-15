@@ -845,8 +845,10 @@ class EmbeddedYantrikDBClient:
                     "forget with a reason needs a yantrikdb engine whose "
                     "Python binding exposes forget_with_reason; the "
                     "installed engine does not, so the reason would be "
-                    "lost. Upgrade with: pip install --upgrade yantrikdb, "
-                    "or forget without a reason."
+                    "lost. forget_with_reason is added by "
+                    "yantrikos/yantrikdb#404 and is not in a released "
+                    "engine yet; once it ships, upgrade the engine, or "
+                    "forget without a reason."
                 )
             try:
                 found = bool(forget_with_reason(rid, reason))

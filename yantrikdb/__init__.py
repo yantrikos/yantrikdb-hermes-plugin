@@ -406,10 +406,8 @@ FORGET_SCHEMA = {
             "reason": {
                 "type": "string",
                 "description": (
-                    "Optional: why this record is being forgotten. Stored "
-                    "on the tombstone so the decision stays reviewable. "
-                    "Prefer a short stable tag (user_request, "
-                    "consolidation, conflict_burndown) over free text."
+                    "Optional tombstone tag, e.g. user_request, "
+                    "consolidation, conflict_burndown."
                 ),
             },
         },
