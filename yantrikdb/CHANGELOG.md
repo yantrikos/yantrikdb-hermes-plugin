@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 
 ## [Unreleased]
 
+## [0.36.0] — 2026-12-15 — automatic recall quotes earlier assistant replies; 2-8x faster rerank; engine 0.30.x
+
 ### Upgrade notes
 
 - **Engine 0.30.x is admitted.** The engine range is now
@@ -112,6 +114,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   to p50 24.8 / p95 56.7 ms (+7 ms p95, paired bootstrap 95% CI +2 to +22); on
   the turns where it fires, p95 is 113 ms. No block missed the 250 ms deadline.
   No new settings.
+
+### Changed — provenance on automatic writes (#147)
+
+- **Who wrote a memory, how, and on what basis are now recorded separately.**
+  Automatic and delegated writes (turn extraction, assistant facts, compression
+  summaries, delegated sub-agent results, MEMORY.md mirroring) store the engine
+  `source` column as `system`; the user's own turn, and facts extracted from it,
+  stay `user`. The author,
+  the mechanism and the evidence basis go in metadata (`author`, `source`,
+  `confidence_basis`). A caller-stated basis on a delegated result is kept.
+- **`yantrikdb_stats` counts shift accordingly.** Counts by source now show
+  automatic writes under `system` where earlier versions counted them as
+  `user`. Existing memories are not rewritten.
 
 ### Fixed
 
