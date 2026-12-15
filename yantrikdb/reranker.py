@@ -404,9 +404,9 @@ class CascadeReranker:
         top, rest = cascade_split(pre, self.keep)
         top_scores = [float(s) for s in self.final.score(query, [docs[i] for i in top])]
         out = [0.0] * len(docs)
-        for i, s in zip(top, top_scores):
+        for i, s in zip(top, top_scores, strict=True):
             out[i] = s
-        for i, s in zip(rest, below(top_scores, len(rest))):
+        for i, s in zip(rest, below(top_scores, len(rest)), strict=True):
             out[i] = s
         return out
 
