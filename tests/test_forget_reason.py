@@ -296,3 +296,48 @@ class TestHygieneDegradesOnLegacyEngine:
         )
         assert payload["forgotten_count"] == 0
         assert "error" in payload["forgotten"][0]
+
+
+# ---------------------------------------------------------------------------
+# The forget TOOL against a real embedded client + binding double
+#
+# The client above still fails loudly on a legacy engine — that is its
+# contract, and callers choose whether to degrade. The tool is one such
+# caller (PR #152 review round 3): a record a user asked to forget must
+# still be forgotten on an engine that cannot store the reason, with the
+# result saying so instead of failing and forgetting nothing.
+# ---------------------------------------------------------------------------
+
+
+class TestToolForgetDegradesOnLegacyEngine:
+    def test_tool_forgets_and_reports_reason_not_stored(
+        self, embedded_module, provider_module
+    ):
+        db = _LegacyEngine()
+        provider = _provider_on(
+            provider_module, _embedded_client(embedded_module, db)
+        )
+        out = provider.handle_tool_call(
+            "yantrikdb_forget", {"rid": "r1", "reason": "user_request"}
+        )
+        payload = json.loads(out)
+        assert payload["found"] is True
+        assert payload["reason_stored"] is False
+        assert "cannot store tombstone reasons" in payload["note"]
+        assert db.forget_calls == ["r1"]
+
+    def test_tool_reports_reason_stored_when_engine_records_it(
+        self, embedded_module, provider_module
+    ):
+        db = _ReasonAwareEngine()
+        provider = _provider_on(
+            provider_module, _embedded_client(embedded_module, db)
+        )
+        out = provider.handle_tool_call(
+            "yantrikdb_forget", {"rid": "r1", "reason": "user_request"}
+        )
+        payload = json.loads(out)
+        assert payload["found"] is True
+        assert payload["reason_stored"] is True
+        assert db.reason_calls == [("r1", "user_request")]
+        assert db.forget_calls == []
