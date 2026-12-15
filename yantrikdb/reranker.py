@@ -282,13 +282,14 @@ class OnnxCrossEncoder:
         return out.tolist()
 
 
+# A word list reads better split from one string than as ~100 quoted literals.
 _STOPWORDS = frozenset("""a an the and or but if then else of to in on at by for with from as is are was
 were be been being am do does did doing have has had having i me my mine myself we us our ours you your
 yours he him his she her hers it its they them their theirs what which who whom whose this that these
 those there here when where why how all any both each few more most other some such no nor not only own
 same so than too very s t can will just don should now could would shall may might must about above after
 again against below between during into through under until up down out off over once further ever also
-yet still get got please tell remember recall know""".split())
+yet still get got please tell remember recall know""".split())  # noqa: SIM905
 
 
 def choose_windows(query_ids: list[int], docs_ids: list[list[int]], room: int, head: int,
