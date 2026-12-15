@@ -438,15 +438,26 @@ class YantrikDBConfig:
     # only: yantrikdb-server's /v1/recall has no rerank field, so over HTTP
     # nothing is sent and results are `reranked: false`.
     recall_rerank: bool = True
-    # Tokens per (query, record) pair; a longer record is scored by its head.
-    # 256, not 128: 128 tied on LongMemEval (short single-turn records) but
-    # lost on a copy of a real store (14 losses / 4 wins, p = 0.031), on
-    # records of ~700-1,900 characters. Lower it to trade quality for speed.
-    rerank_max_tokens: int = 256
+    # Tokens per (query, record) pair the full cross-encoder reads. A longer
+    # record keeps its first 32 tokens plus the window that best matches the
+    # query (`rerank_window`). Head-only truncation at 128 lost to 256 on a
+    # copy of a real store (14 losses / 4 wins, p = 0.031: the answers sat
+    # past the first 128 tokens); with the window, 128 matched 256 there
+    # (8 wins / 5 losses) and on LongMemEval-S, at about half the cost.
+    rerank_max_tokens: int = 128
+    # Query-aware window for records longer than the cap; false = head only.
+    rerank_window: bool = True
     # Candidates the cross-encoder scores. The engine reads this through
     # YANTRIKDB_RERANK_POOL once per process, so the first engine opened in a
     # process fixes it for every store in that process.
     rerank_pool: int = 50
+    # Prescreen: a 2-layer cross-encoder (ms-marco-TinyBERT-L2-v2) reads every
+    # candidate and the full model reads only its best `rerank_keep`; the rest
+    # follow below them. 0 turns the prescreen off (the full model reads the
+    # whole pool, as before). 8 kept LongMemEval-S and the real-store holdout
+    # within a point of the full pass at about a third of the cost; see
+    # reranker.py.
+    rerank_keep: int = 8
 
     # v0.5.0+ Wave E — cross-agent shared brain (OPT-IN, default off).
     #
@@ -732,9 +743,13 @@ class YantrikDBConfig:
                 _profile_env("YANTRIKDB_RECALL_RERANK"), default=True,
             ),
             rerank_max_tokens=_parse_int(
-                _profile_env("YANTRIKDB_RERANK_MAX_TOKENS"), 256,
+                _profile_env("YANTRIKDB_RERANK_MAX_TOKENS"), 128,
+            ),
+            rerank_window=_parse_bool(
+                _profile_env("YANTRIKDB_RERANK_WINDOW"), default=True,
             ),
             rerank_pool=_parse_int(_profile_env("YANTRIKDB_RERANK_POOL"), 50),
+            rerank_keep=_parse_int(_profile_env("YANTRIKDB_RERANK_KEEP"), 8),
             shared_brain_namespace=_profile_env(
                 "YANTRIKDB_SHARED_BRAIN_NAMESPACE", "",
             ).strip(),

@@ -921,6 +921,8 @@ class EmbeddedYantrikDBClient:
         try:
             return reranker.ensure_attached(
                 self._db, reranker.clamp_tokens(self.config.rerank_max_tokens),
+                reranker.clamp_keep(getattr(self.config, "rerank_keep", reranker.DEFAULT_KEEP)),
+                bool(getattr(self.config, "rerank_window", True)),
             )
         except Exception as e:  # noqa: BLE001 - rerank is optional; recall is not
             logger.debug("YantrikDB rerank attach failed: %s", e)

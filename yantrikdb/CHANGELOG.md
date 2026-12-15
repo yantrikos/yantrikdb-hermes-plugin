@@ -3,6 +3,54 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [Unreleased]
+
+### Changed — the recall tool's rerank is 2-8x faster at the same quality
+
+- **A small cross-encoder now reads the whole pool, and the full one reads its
+  best 8.** `cross-encoder/ms-marco-TinyBERT-L2-v2` (2 layers, 17.6 MB, full
+  precision, about 17x cheaper per token than MiniLM-L6) scores all
+  `rerank_pool` candidates at 128 tokens (a long one by its head plus the
+  window that best matches the query, as below); `ms-marco-MiniLM-L6-v2`
+  then scores only the 8 it ranks highest, and the other candidates follow below
+  them in the small model's order (`rerank_keep`, default 8; `0` = the full
+  model reads the whole pool, as before). The cost of a cross-encoder is pairs x
+  tokens, so this cuts the full model's work from 50 pairs to 8.
+- **Long memories are read by their head plus the part that matches the query.**
+  The full model's cap is now 128 tokens (`rerank_max_tokens`, was 256). A
+  memory longer than that keeps its first 32 tokens and fills the rest with the
+  window of its text that holds the most query words (each weighted by how rare
+  it is among the candidates); a memory with no query word past its head is cut
+  exactly as before (`rerank_window`, default on). Head-only truncation at 128
+  is what lost to 256 on a real store (14 losses / 4 wins, p = 0.031, every
+  loss an answer past the first 128 tokens); with the window, the full model at
+  128 scored 8 wins / 5 losses against 256 on the same 200 questions, and tied
+  on LongMemEval-S (1 win, 0 losses).
+- **Measured** against the previous default (MiniLM-L6 int8 over the whole pool
+  at 256 tokens), paired, same pools:
+  - LongMemEval-S, 500 questions (470 answerable), raw engine, top_k 10: any@1
+    92.8 -> 92.6 (2 wins / 3 losses, p = 1.0), any@5 98.1 -> 97.4 (1 / 4,
+    p = 0.38), all@5 93.2 -> 92.3 (6 / 10, p = 0.45), all@10 96.0 -> 95.1
+    (4 / 8, p = 0.39). Without rerank, any@1 is 86.8.
+  - A copy of a real store, 200 hand-labelled questions, top_k 5, through the
+    engine's rerank stage: 62.0% -> 62.0% pass (7 wins / 7 losses, p = 1.0).
+  - Time in the rerank stage, p50 / p95, sequential: 16-core desktop
+    213 / 402 ms -> 109 / 152 ms on LongMemEval pools and 714 / 851 ms ->
+    126 / 181 ms on pools length-matched to the real store (median record 293
+    tokens); the same desktop pinned to 4 cores 272 / 465 -> 131 / 185 ms and
+    962 / 1,132 -> 167 / 230 ms; a 4-core 2013 Xeon container (no AVX2, shared
+    with other jobs) 1,572 / 2,292 -> 494 / 692 ms and 4,171 / 4,503 ->
+    545 / 747 ms. Through the engine on the real store, the whole recall call
+    went from 842 / 1,040 ms to 239 / 334 ms (16-core desktop).
+- **It falls back to the old path, never to no rerank.** If the small model
+  cannot be loaded (offline first use, Hub unreachable), the full model reads
+  the whole pool, logged once; a restart retries. If it fails while scoring, the
+  full model scores that call's whole pool. Reranked results still carry
+  `rerank_score`: the full model's logit for the 8 it read; the others get
+  placeholder scores below the lowest of those, in the small model's order.
+- The first tool call now loads two models (the small one adds about 18 MB to
+  the one-time download).
+
 ## [0.35.1] — 2026-12-14 — capture=conversation keeps the user turn in the main store
 
 ### Fixed

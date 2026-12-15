@@ -2085,8 +2085,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 "key": "recall_rerank",
                 "description": (
                     "Rerank the recall tool's results with a cross-encoder "
-                    "(ms-marco-MiniLM-L6-v2, int8 ONNX): roughly 0.3-1 s per call, "
-                    "better first hits. Needs the [rerank] extra and a one-time "
+                    "(TinyBERT-L2 reads all candidates, ms-marco-MiniLM-L6-v2 int8 "
+                    "ONNX reads the best 8): roughly 0.1-0.5 s per call, better "
+                    "first hits. Needs the [rerank] extra and a one-time "
                     "model download from Hugging Face; without them the tool "
                     "returns plain recall marked reranked=false. The automatic "
                     "per-turn memory block never reranks. Embedded mode only."
@@ -2098,10 +2099,21 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 "key": "rerank_max_tokens",
                 "description": (
                     "Tokens of each (query, memory) pair the cross-encoder reads; "
-                    "a longer memory is scored by its head. 32-512."
+                    "a longer memory is scored by its head plus the part that best "
+                    "matches the query (rerank_window). 32-512."
                 ),
-                "default": "256",
+                "default": "128",
                 "env_var": "YANTRIKDB_RERANK_MAX_TOKENS",
+            },
+            {
+                "key": "rerank_window",
+                "description": (
+                    "Score a memory longer than rerank_max_tokens by its first 32 "
+                    "tokens plus the window that best matches the query; false = "
+                    "its head only."
+                ),
+                "default": "true",
+                "env_var": "YANTRIKDB_RERANK_WINDOW",
             },
             {
                 "key": "rerank_pool",
@@ -2111,6 +2123,16 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 ),
                 "default": "50",
                 "env_var": "YANTRIKDB_RERANK_POOL",
+            },
+            {
+                "key": "rerank_keep",
+                "description": (
+                    "Candidates the full cross-encoder reads after a small one "
+                    "(TinyBERT-L2) has read the whole pool; the rest follow below "
+                    "them. 0 = the full model reads the whole pool (slower). 0-200."
+                ),
+                "default": "8",
+                "env_var": "YANTRIKDB_RERANK_KEEP",
             },
             {
                 "key": "auto_recall_deadline_ms",
