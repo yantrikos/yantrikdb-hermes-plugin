@@ -3,6 +3,484 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [Unreleased]
+
+### Changed — the recall tool's rerank is 2-8x faster at the same quality
+
+- **A small cross-encoder now reads the whole pool, and the full one reads its
+  best 8.** `cross-encoder/ms-marco-TinyBERT-L2-v2` (2 layers, 17.6 MB, full
+  precision, about 17x cheaper per token than MiniLM-L6) scores all
+  `rerank_pool` candidates at 128 tokens (a long one by its head plus the
+  window that best matches the query, as below); `ms-marco-MiniLM-L6-v2`
+  then scores only the 8 it ranks highest, and the other candidates follow below
+  them in the small model's order (`rerank_keep`, default 8; `0` = the full
+  model reads the whole pool, as before). The cost of a cross-encoder is pairs x
+  tokens, so this cuts the full model's work from 50 pairs to 8.
+- **Long memories are read by their head plus the part that matches the query.**
+  The full model's cap is now 128 tokens (`rerank_max_tokens`, was 256). A
+  memory longer than that keeps its first 32 tokens and fills the rest with the
+  window of its text that holds the most query words (each weighted by how rare
+  it is among the candidates); a memory with no query word past its head is cut
+  exactly as before (`rerank_window`, default on). Head-only truncation at 128
+  is what lost to 256 on a real store (14 losses / 4 wins, p = 0.031, every
+  loss an answer past the first 128 tokens); with the window, the full model at
+  128 scored 8 wins / 5 losses against 256 on the same 200 questions, and tied
+  on LongMemEval-S (1 win, 0 losses).
+- **Measured** against the previous default (MiniLM-L6 int8 over the whole pool
+  at 256 tokens), paired, same pools:
+  - LongMemEval-S, 500 questions (470 answerable), raw engine, top_k 10: any@1
+    92.8 -> 92.6 (2 wins / 3 losses, p = 1.0), any@5 98.1 -> 97.4 (1 / 4,
+    p = 0.38), all@5 93.2 -> 92.3 (6 / 10, p = 0.45), all@10 96.0 -> 95.1
+    (4 / 8, p = 0.39). Without rerank, any@1 is 86.8.
+  - A copy of a real store, 200 hand-labelled questions, top_k 5, through the
+    engine's rerank stage: 62.0% -> 62.0% pass (7 wins / 7 losses, p = 1.0).
+  - Time in the rerank stage, p50 / p95, sequential: 16-core desktop
+    213 / 402 ms -> 109 / 152 ms on LongMemEval pools and 714 / 851 ms ->
+    126 / 181 ms on pools length-matched to the real store (median record 293
+    tokens); the same desktop pinned to 4 cores 272 / 465 -> 131 / 185 ms and
+    962 / 1,132 -> 167 / 230 ms; a 4-core 2013 Xeon container (no AVX2, shared
+    with other jobs) 1,572 / 2,292 -> 494 / 692 ms and 4,171 / 4,503 ->
+    545 / 747 ms. Through the engine on the real store, the whole recall call
+    went from 842 / 1,040 ms to 239 / 334 ms (16-core desktop).
+- **It falls back to the old path, never to no rerank.** If the small model
+  cannot be loaded (offline first use, Hub unreachable), the full model reads
+  the whole pool, logged once; a restart retries. If it fails while scoring, the
+  full model scores that call's whole pool. Reranked results still carry
+  `rerank_score`: the full model's logit for the 8 it read; the others get
+  placeholder scores below the lowest of those, in the small model's order.
+- The first tool call now loads two models (the small one adds about 18 MB to
+  the one-time download).
+
+## [0.35.1] — 2026-12-14 — capture=conversation keeps the user turn in the main store
+
+### Fixed
+
+- **`capture=conversation` and `full` no longer empty the automatic recall block
+  and the plain recall tool.** In 0.35.0 those levels moved the user turn from
+  the main store into the ledger, but the automatic block and `yantrikdb_recall`
+  without `context` read only the main store, and only evidence packs read the
+  ledger. Measured through the external bake-off's own replay harness (100
+  public LongMemEval-S questions, LLM-free check that the answer turn reaches
+  the reader): the answer turn reached the automatic block on 84/100 questions
+  at `capture=user` and on 0/100 at `capture=conversation`; the recall tool
+  86/100 against 0/100. The user turn is now stored in the main store at every
+  level but `off`, as at `user`, and with a ledger it carries
+  `metadata.src` pointing at its ledger record, so `forget_session` also removes
+  it. A user turn is skipped there only when the ledger already holds it under
+  the host's `message_uid`, so a replayed turn is not written twice. Nothing else
+  changes at `user`.
+- **The ledger no longer loses turns from hosts that send one turn per call
+  without `message_uid`.** Without a uid, a message was keyed by (session,
+  position in the slice, role), so every turn of a one-turn slice sat at
+  position 0 under the same key, and only a session's first exchange reached the
+  ledger before session end. A uid-less message is now keyed by (session, role,
+  and a hash of its content, tool calls, tool-call id and name), so it is
+  identified the same way in a one-turn slice and in the full list passed at
+  session end: turns are told apart, a replay deduplicates, and session end does
+  not capture them again. Two identical messages from one role in one session (two
+  separate "yes" turns sent without uids) keep one ledger record; only a uid can
+  tell those apart. The main store keeps both.
+
+## [0.35.0] — 2026-12-14 — engine 0.29.x, turn recall, secret scrubber, conversation ledger, rerank, provenance, evidence packs
+
+### Upgrade notes
+
+- **Engine 0.29.x is admitted, and recommended**: engine 0.28.0 can hang in
+  `stats()` and `think()` (engine #416). The engine range is now
+  `>=0.12.1,!=0.15.0,!=0.15.1,!=0.15.2,<0.30.0` (`pyproject.toml`, both
+  `plugin.yaml` manifests, CI). Engine 0.29.0 keeps the store schema at v56,
+  so rolling the engine back to 0.28.0 works.
+- **Each turn now waits for its memory block**, at most 250 ms
+  (`auto_recall_deadline_ms`; 0 turns the block off). The block is recalled
+  for the current message instead of the previous one, with a lower score
+  floor (0.25) and a larger budget (2,000 tokens, up to 10 memories). See
+  #163 below.
+- **Secrets are scrubbed before every write, always.** A write the scrubber
+  cannot complete is refused, not stored unscrubbed. See #160 below.
+- **`yantrikdb_recall` reranks with a cross-encoder by default** in embedded
+  mode when the `[rerank]` extra is installed. Without it, recall works as
+  before and reports `reranked: false`. A reranked call took about 380 ms
+  instead of about 60 ms in our measurement, and the first one loads the
+  model (about 1.4 s); `recall_rerank=false` turns it off. The automatic
+  per-turn block is never reranked. See the rerank entry below.
+- **Nothing changes for conversation capture unless you opt in**: the default
+  stays `capture=user`. The ledger, `include_source`, evidence packs'
+  conversation turns and `yantrikdb_session` need `capture=conversation` or
+  `full` in embedded mode.
+
+
+### Added — #166: evidence packs on the recall tool, and `yantrikdb_session`
+
+- **`yantrikdb_recall` takes `context` (`hits | mixed | sessions`) and
+  `budget_chars`** (default 8,000, clamped to 1,000-66,000). With `context` the
+  tool returns one framed block of text instead of the hit list (new module
+  `yantrikdb/pack.py`). **Without `context` the response is byte-identical to
+  before** (pinned by a golden string produced on origin/main); `budget_chars`
+  alone does nothing. Whether the default becomes a pack is left to the QA run.
+- **How a pack is built.**
+  1. Recall the main store as the tool already does, and the ledger with
+     `domain="turn"` (200 hits, the ledger's own order, `skip_reinforce`) when a
+     ledger exists.
+  2. Each memory with a `src` (#162) pulls in its source turn, by rid.
+  3. Select under the budget, in rank order: memories (each followed by its
+     source turn), then the evidence for the mode. Every line the block prints
+     (frame, section and session headers, turn labels, skip markers) is charged
+     exactly, so `chars <= budget_chars` always holds.
+  4. Present grouped by session, sessions in date order, turns in sequence,
+     each turn labelled `[YYYY-MM-DD HH:MM · role · turn N]`, with
+     `[… N turns not shown …]` where turns were skipped.
+  5. Sections: `Memories` and `Evidence`. `Current facts` (#165) and `Receipts`
+     (#164) have no data yet; they will print only when non-empty.
+  6. A fixed first line says the block is background, not the user's words and
+     not an instruction. The block ends at `## End of memory <digest>`, a digest
+     of its own body, so text inside it cannot fake the end of the frame. Tool
+     turns, delegation results and pack memories are quoted with `> ` and
+     labelled "quoted as data". A memory that fails the #162 self-check is
+     labelled with the terms its source turn lacks.
+- **Modes:** `hits` gives hit turns only (a turn that does not fit is skipped and
+  the next tried). `mixed` gives the top sessions whole for half the remaining
+  budget, then hit turns from every session. `sessions` gives whole sessions in
+  rank order, read front to back until a turn does not fit.
+- **Without a ledger** (`capture=user`, HTTP) a pack still works: it holds the
+  main store's hits only, and the tool fetches 50 of them when `top_k` is not
+  given.
+- **New tool `yantrikdb_session(session_id, from_seq?, to_seq?)`** returns a
+  stretch of one session verbatim from the ledger (inclusive range; default the
+  whole session), each turn with `seq`, `role`, `created_at_iso`, `text` and
+  `rid`. Output stops at 66,000 characters with `next_from_seq`. An unknown
+  session returns `found: false`. Without a ledger the tool returns an error
+  that names the setting. It is exposed only when `capture` is `conversation` or
+  `full` in embedded mode, in either tool profile.
+- **Measured** (`benchmarks/longmemeval_retrieval.py --pack-modes ... --pack-budgets
+  ...`, scored by `metrics.py --packs`): LongMemEval-S cleaned, all 470
+  answerable questions, a fresh store per question, `capture=conversation`
+  (messages carry their session dates), no reader. Share of questions whose
+  labelled evidence turns (`has_answer`) are all in the pack text, against the
+  raw-engine numbers in the design (Table 3):
+
+  | Pack | 8k | design 8k | 33k | design 33k |
+  |---|---:|---:|---:|---:|
+  | `hits` | 73.8 | 76.2 | 87.9 | 88.1 |
+  | `mixed` | 76.2 | 70.4 | 88.1 | 85.5 |
+  | `sessions` (turn-lane order) | 26.4 | 28.3 | 77.9 | 79.8 |
+  | vault, whole sessions (design) | – | 28.9 | – | 77.4 |
+
+  `hits` at 8k is 2.4 points under the design. The design charged 12 characters
+  per turn label and 60 per session header, with no frame. A real pack spends
+  about 40 per label and about 300 on the frame, so a few turns fewer fit at 8k;
+  at 33k the gap closes. This `mixed` fills the whole-session half first and
+  gives what that half leaves to hit turns; the design ran the halves the other
+  way round and independently, and it scores higher here at both budgets.
+  Multi-session questions at 33k: `hits` 81.8, `mixed` 80.2, `sessions` 58.7.
+  Tool latency (pack plus main-store recall, no rerank extra installed): p50
+  41-57 ms, p95 72-216 ms.
+
+### Added — #162: derived memories point back to their source turn
+
+- **`metadata.src = {session_id, seq, rid}`** on every memory the plugin derives
+  from a conversation, where `rid` is the ledger record of the source turn and
+  `seq` its place in the session. Four write paths:
+  - **extraction candidates** point at the user turn they were extracted from (or,
+    under the confirmation carve-out, at the assistant turn the user confirmed);
+  - **`yantrikdb_remember` called mid-session**, and its shared-brain mirror,
+    point at the user turn being answered;
+  - **MEMORY.md / USER.md mirrors** (`on_memory_write`) likewise;
+  - **delegation results** point at the ledger's `delegate` record.
+- **Only with a ledger** (`capture` = `conversation` or `full`). **At `user` no
+  `src` is written at all**, not even `{session_id, seq}`: there is no record a
+  `seq` could name, and when the store later moves to `conversation` the ledger
+  numbers the same session from 0, so an old `seq` would resolve to the wrong
+  turn. `session_id` is already in every write's top-level metadata.
+- **Writes made during a turn are bound when the turn is captured.** A remember or
+  a mirror runs before `sync_turn` puts its turn in the ledger, so it is written
+  with `src = {session_id}` and `sync_turn` merges in `seq` and `rid` once the turn
+  is written (`correct(metadata_merge=...)`, the rid is kept). The turn is taken
+  on the caller's thread, so a slow mirror still binds to its own turn. `sync_turn`
+  now writes the ledger first, before extraction, so candidates carry the full
+  pointer from the start.
+- **`yantrikdb_recall` `include_source: true`** returns, for each hit with a
+  `src`, a `source` object: the source turn verbatim (`text`, `role`, `seq`,
+  `session_id`, `created_at_iso`, `clipped`), read by one `get_memory` on the
+  ledger, plus the self-check. `status` is `ok`, `unbound` (made during a turn that
+  never reached the ledger), `missing` (the turn was forgotten) or `no-ledger`.
+  Without the flag the response is unchanged. The evidence packs of #166 reuse the
+  same resolver.
+- **The self-check needs no model.** A derived memory's identifiers and numbers
+  (tokens with a digit, `_ / # @`, camelCase or a dotted name) must occur in its
+  source turn; a joined reference may occur in parts (`example/repo#412` against
+  "PR #412 in example/repo"). Outcomes: `grounded`, `ungrounded` (with the missing
+  terms), `unchecked` (nothing to check) and `clipped` (missing, but the source
+  turn was clipped). It runs when a derived memory is written or bound and on every
+  `include_source` resolution; `yantrikdb_stats` reports the counts under
+  `provenance` (`check.*`, `src.attached`, `src.pending`, `src.bound`,
+  `src.unbound`, `cascade.forgotten`, `cascade.failed`).
+- **Forgetting a session cascades.** `forget_session` (through the ledger's
+  `on_forget` hook) also forgets every main-store record whose `src.session_id`
+  matches, in the agent's namespace and the agent's own shared-brain mirrors, and
+  reports `derived_forgotten`. When the scan stops on an error or a record cannot be
+  forgotten, it says so: `derived_complete` is false and `derived_failed` counts the
+  records left behind, so a partial cascade never reads as a finished one. Records
+  written at `capture=user` have no `src` and are not touched.
+- The ledger gains `source(session_id, ikey)`, `get_turn(rid)`, `last_key(...)`
+  and `delegation_key(...)`; receipts (#164) will be linked `derived_from` their
+  tool turn at the seam in `Ledger._write`.
+- Limits: the source of an explicit remember is the user turn being answered, so a
+  memory the agent took from a tool result is reported `ungrounded` against it.
+  Records the engine derives itself (consolidation) keep their own
+  `synthesis_dependencies` and are not part of the cascade.
+
+### Added — cross-encoder rerank for the recall tool (`recall_rerank`)
+
+- **`yantrikdb_recall` reranks by default.** The embedded engine (0.26.0+) takes
+  its top `rerank_pool` candidates (default 50) and reorders them with a
+  cross-encoder attached through `set_reranker`: `cross-encoder/ms-marco-MiniLM-L6-v2`,
+  the int8 ONNX export for the CPU. This is ported from yantrikdb-mcp, so it is the
+  same model, the same scoring and the same 256-token cap per (query, memory) pair
+  (`rerank_max_tokens`).
+- **Why 256 and not 128.** At pool 50, 128 tokens tied 256 on LongMemEval-S (p = 1
+  on every metric) and was 22-49% faster. But LongMemEval's records are single
+  short turns. On a copy of a real store (200 questions), 128 lost: 14 losses
+  against 4 wins, -5.0 points, p = 0.031. Every loss was a record of about
+  700-1,900 characters. The ledger keeps long assistant turns like those, so the
+  default is 256 and operators can lower it.
+- **Measured** on LongMemEval-S through the provider hooks
+  (`benchmarks/longmemeval_retrieval.py`, a seeded 150 questions with 144
+  answerable, paired with `benchmarks/paired.py`), with rerank on at 256 tokens
+  against off:
+  - any@1 rose from 86.1 to 93.1 (12 wins, 2 losses, p = 0.013).
+  - any@5 and any@10 rose from 98.6 to 99.3.
+  - all@5 rose from 88.2 to 95.1 (p = 0.006).
+  - all@10 rose from 94.4 to 98.6 (p = 0.031).
+  - Tool-call latency, measured sequentially on a 16-core desktop: p50 382 ms and
+    p95 454 ms, against 62 ms and 91 ms without rerank. The first call takes about
+    1.4 s because it loads the model.
+  - The automatic block is unchanged (prefetch p95 60 ms against 53 ms).
+- **Only the tool reranks.** The automatic per-turn recall (`prefetch`, 250 ms
+  deadline) never asks for it. `_recall_with_base_fallback`, which every internal
+  reader uses, has no rerank switch.
+- **The model loads lazily**, on the first explicit recall and not at engine open.
+  Startup never waits on a download, and a host that never calls the tool never
+  loads the model. One model is loaded per process and attached once per engine.
+- **Optional extra `[rerank]`** (`onnxruntime`, `huggingface-hub`, `tokenizers`,
+  `numpy`; no torch; bounded and with the android/emscripten marker, like
+  `[sentence-transformers]`). The first use downloads the model from the Hugging
+  Face Hub (about 23 MB) into the HF cache.
+- **It falls back softly and says so.** The tool output has a new `reranked` field
+  (and `rerank_score` per result when reranked). Recall stays plain with
+  `reranked: false`, never an error, in these cases:
+  - the extra is missing (logged once, with the install command);
+  - the engine has no `set_reranker`;
+  - the model cannot be loaded (logged; retried after 10 minutes);
+  - the engine's own rerank fell back;
+  - the recall uses `as_of`;
+  - the backend is HTTP. yantrikdb-server's `/v1/recall` has no rerank field, so
+    the plugin sends nothing.
+- **Fallback namespaces** (owner scoping, shared brain, packs) are merged by
+  `rerank_score` when reranked, because their `score` order is not the reranked
+  order. The self-tuning boost is added to `rerank_score` in that case.
+- **Settings:** `recall_rerank` / `YANTRIKDB_RECALL_RERANK` (default `true`),
+  `rerank_max_tokens` / `YANTRIKDB_RERANK_MAX_TOKENS` (default 256, range 32-512)
+  and `rerank_pool` / `YANTRIKDB_RERANK_POOL` (default 50). The engine reads the
+  pool from the environment once per process, so the plugin sets it before it opens
+  the engine.
+
+### Added — #161: whole conversations in a ledger (`capture`)
+
+- **One setting, `capture`** (`YANTRIKDB_CAPTURE`): `off | user | conversation |
+  full`. **The default stays `user`, exactly the previous behaviour**: the ledger
+  module is not loaded, no file is created and no turn does any extra work.
+  Unknown values read as `user`.
+- **The ledger is a separate store file**, `yantrikdb-ledger.db` beside the main
+  store (`ledger_path` / `YANTRIKDB_LEDGER_PATH`), opened through a second embedded
+  client. One record per message, any role: scrubbed text, `domain="turn"`,
+  `created_at` from the message's own timestamp when the host sends one, metadata
+  `{kind: "turn", session_id, seq, pos, role, message_uid?, ikey, tool?,
+  tool_calls?, clipped?, redactions}`. Provenance per role: user `source=user`
+  (0.8), assistant `source=inference` (0.5), tool output `source=document` (0.7).
+- **`conversation`** keeps user and assistant messages; tool results are skipped
+  and counted (`ledger.tool|discarded|conversation-level`) until receipts and
+  mentions (#164) land. **`full`** also keeps the scrubbed, clipped tool output.
+  From `conversation` upward the main store stops collecting raw user turns;
+  extraction and the conversation buffer are unchanged, and existing records are
+  untouched.
+- **Order: scrub → (#164 seam) → clip → write.** The scrubber runs on the whole
+  message, fails closed (`ledger.<role>|failed|scrub-error`, nothing written) and
+  also scrubs the tool command kept in metadata. `capture_limits`
+  (`YANTRIKDB_CAPTURE_LIMITS`, default `user:25000,assistant:12000,tool:4000`)
+  keeps head 60% and tail 40% around a marker stating the original length.
+- **Hooks.** `sync_turn` writes every message of the slice not yet captured (tool
+  results paired with their calls by `tool_call_id`) on the existing write thread;
+  `on_pre_compress` and `on_session_end` reconcile (write anything missed, stamp
+  `compressed_at_seq`, finalise the manifest digest and counts); `on_delegation`
+  adds a `delegate` record.
+- **Sessions:** a manifest per session (`fact_key = session/<id>`, or
+  `session/<slug>-<hash>` when the id is outside the engine's key grammar); every
+  turn links to it (`custom:in_session`). `Ledger.session_turns(id)` reads a
+  session back in order.
+- **Idempotent:** keyed on the host's `message_uid`, else a hash of session,
+  position and role; keys already written are reloaded from the manifest, and the
+  engine idempotency key is used where the embedder supports it. Replays write
+  nothing new.
+- **`forget_session(session_id)`** removes a session's records and manifest and
+  calls the `on_forget` hooks; the cascade to derived main-store records is #162.
+- **Embedded only for now.** In HTTP mode, `capture` above `user` logs one warning
+  and behaves as `user`. A ledger that cannot open falls back to `user` too.
+- `EmbeddedYantrikDBClient.remember` gains `source`, `certainty` and `created_at`
+  (forwarded only when set); new thin wrappers `link` and `fact_key_heads`.
+- `benchmarks/longmemeval_retrieval.py` ranks sessions from the ledger lane
+  (`ledger_ranked`), records per-turn ingest cost and, with `--replay N`, the
+  records a replay adds; `metrics.py --ranked` and `paired.py --a-col/--b-col`
+  score another ranked column.
+
+### Added — #160: secrets are scrubbed before every write
+
+- **Every path that writes text runs `yantrikdb.scrub` first**, in the fixed
+  order scrub → clip → embed → store. Tokens, keys, private key blocks, URL
+  credentials, auth headers and secret-named assignments become typed
+  placeholders such as `[REDACTED:github_token]`. Automatic paths: the
+  `sync_turn` user write, extraction (scrubbed before extracting, because the
+  URL and email patterns copy text verbatim), the conversation buffer (both
+  roles), the `on_pre_compress` gist and its recall query, `on_delegation`,
+  the `on_memory_write` mirror, the automatic recall query in `prefetch()`,
+  and gap-task titles. The two recall queries count because the engine keeps
+  recall queries in its knowledge-gap demand log: before this change every
+  user message was stored there verbatim, even with `sync_user_messages` off.
+  Explicit tools: `yantrikdb_remember` (and its shared-brain mirror),
+  `correct` (`new_text`, `reason`), `resolve_conflict` (`new_text`,
+  `resolution_note`), `tasks` add (`title`), `skill_define` (`body`) and the
+  `recall` query, which also feeds `recall_feedback`. Left as given:
+  identifiers and enums (rids, skill ids, `applies_to`, statuses), `relate`
+  entity names, `metadata` dicts, and operator settings.
+- **Always on, fails closed.** There is no setting that turns it off (#168).
+  If the scrubber raises, nothing is written and `yantrikdb_stats`
+  `write_outcomes` counts `<path>|failed|scrub-error`; a write tool returns an
+  error. Messages and logs never include the text.
+- **`yantrikdb_remember` reports `redacted`**: how many values were replaced,
+  as a count. `correct` and `resolve_conflict` report it too.
+- **`scrub_hex_mode`** (`YANTRIKDB_SCRUB_HEX_MODE`, default `cue`): `cue`
+  keeps 32+ hex next to a hash cue (`commit`, `sha256:`, git operations) and
+  redacts the rest; `strict` redacts all of it. An unknown value reads as
+  `strict`.
+- Where a path clips (the 200-character gist fields, the 2000-character
+  compression query, `delegation_max_len`), the scrubber reads 4 KB past the
+  clip point first, so a secret straddling it is redacted whole.
+- **Canary gate on the real hooks.** `tests/test_scrub_canary.py` plants 20
+  synthetic secrets through each hook into an embedded store in a temp
+  `HERMES_HOME`, and a separate `python -I` process scans the raw bytes of
+  every file there (store, WAL, sidecars). With scrubbing: zero hits on all
+  nine hooks. With the scrubber replaced by the identity: all 20 found on
+  each, so the gate is not vacuous.
+- Cost, on every unique LongMemEval-S turn: 0.042 ms mean per user message
+  (p95 0.065 ms, 248 characters mean) and 0.19 ms per assistant message (p95
+  0.35 ms, 1.7 KB mean), about 0.3 ms per turn across its four scrubs. All of
+  it runs on the write thread except the automatic recall query, which is
+  scrubbed on the recall worker inside the 250 ms deadline. LongMemEval-S, all
+  500 questions through the hooks, against `main` run alongside: retrieval
+  unchanged (any@1 86.6 vs 86.4, all@10 94.3 vs 94.0, 1 discordant question
+  each, McNemar p = 1.0); turn-1 block on the 485 questions both arms served
+  within the deadline: every gold session 91.2% vs 91.0%, any 97.4% vs 97.4%;
+  automatic recall median 31.4 vs 30.5 ms; ingest +0.08 s per question
+  (median, about 1.4%). 15 of 93,930 unique user turns and 30 of 95,590
+  assistant turns contain something the scrubber redacts.
+- Known gap, unchanged: records written before this release are not
+  rewritten, and `correct()` keeps the previous text in `record_revisions`.
+
+### Changed — #163: the automatic memory block is recalled for the current turn
+
+- **`prefetch()` recalls for the message it is serving**, synchronously, under
+  `auto_recall_deadline_ms` (default 250; `YANTRIKDB_AUTO_RECALL_DEADLINE_MS`;
+  0 turns the block off). It used to serve a block that `queue_prefetch()`
+  computed for the previous turn, so turn 1 of every session got nothing
+  (500 of 500 LongMemEval-S questions through the hooks) and later turns got
+  evidence picked for a different question. A miss returns no block, never an
+  older one, and is counted in `yantrikdb_stats.auto_recall`. The recall runs
+  on one bounded worker: engine calls cannot be cancelled, so while one is
+  still running from an earlier miss, the turn gets no block instead of a
+  second thread. `queue_prefetch()` keeps the skill and conflict polling.
+  Visible change: each turn now waits for its recall, at most 250 ms. On
+  LongMemEval-S haystacks (about 500 turns each) it took 22.6 ms median and
+  76 ms p95 with six harness processes sharing the machine (4 of 500 turns
+  missed the deadline), and 18 ms / 63 ms in one process.
+- Turn-1 block on all 500 LongMemEval-S questions: non-empty 0% -> 99.2%;
+  holds every gold session on 90.9% of answerable questions (any gold: 96.8%).
+- **Defaults: `auto_recall_min_score` 0.4 -> 0.25, `auto_recall_token_budget`
+  600 -> 2000, up to 10 memories per block (was 5).** Chosen on a 150-question
+  LongMemEval-S sweep through the hooks: the turn-1 block held every gold
+  session on 55.0% of answerable questions at the old values and on 88.6% at
+  the new ones. A fixed floor does not separate answerable from unanswerable
+  questions with the bundled embedder, so it only trims noise. The budget is
+  a ceiling: the median block is about 800 tokens.
+- **Dates and roles.** Each line of the block starts with the record's date
+  (`YYYY-MM-DD`, UTC) and, when stored, its role: `- [2023-05-20, user] ...`.
+  `yantrikdb_recall` results gain `created_at_iso` (ISO-8601 UTC) and `role`;
+  `created_at` stays the epoch float.
+
+### Fixed — #122
+
+- **A prefetched block belongs to one request.** It is published only for the
+  turn and session that queued it; a superseded request, a session switch, or
+  a teardown before publication drops it (checked once, immediately before
+  the write).
+- **One maintenance pass at a time.** The periodic, session-end, explicit-tool
+  and teardown entry points share one non-blocking lock across `think()`,
+  trigger drain and gap tasks. A second entry is skipped and recorded.
+- **A transient maintenance error is not retried.** `think()` is a POST with
+  no idempotency key, so an immediate replay could duplicate a partially
+  committed pass; the next cadence attempt is the retry.
+- Teardown waits for the lock and the maintenance thread under a bounded
+  budget and then proceeds. A call already inside the engine cannot be
+  cancelled from Python; the guarantee is "returns within N seconds".
+- `initialize()` after `shutdown()` clears the stopping flags, so a reused
+  provider instance writes and maintains normally again.
+- `on_session_switch()` no longer joins a running prefetch worker; the
+  generation bump invalidates it, so the wait only added latency. Visible
+  behaviour change: a recall slower than the gap between `queue_prefetch()`
+  and the next turn's `prefetch()` now yields no block rather than waiting up
+  to `_PREFETCH_JOIN_SECS`.
+- `yantrikdb_stats` reports `maintenance.consecutive_failures` and
+  `maintenance.last_ok_at` (UTC, wall clock). Additive; existing keys
+  unchanged.
+
+### Also in this release
+
+- **Namespace scope diagnostics have three states (#146).** The "empty agent
+  scope over a populated store" hint used to latch after one check. The check
+  is now `unknown`, `clean` or `hinted`: a check that could not run stays
+  `unknown` and is retried with backoff, a result expires after 10 minutes, a
+  write clears an active hint (rate-limited), and a session switch re-checks.
+  A failed re-check drops the previous hint instead of showing it.
+- **`yantrikdb_recall` exposes `skip_reinforce` and `include_consolidated`
+  (#153).** `skip_reinforce` makes a recall read-only (no access count, last
+  access or half-life change); `include_consolidated` admits records that
+  consolidation folded into a summary. Both default to false, and a plain
+  recall sends neither, so engines from 0.12.1 still work. Over HTTP,
+  `skip_reinforce` is refused (the server cannot honour it) and both are
+  refused with `as_of`.
+- **`demote` on `yantrikdb_recall` (#156)**: rids that surfaced and were not
+  useful are sent as `irrelevant` labels for the same query, the other half
+  of the preference pairs the engine's learning loop needs. A rid in both
+  `reinforce` and `demote` is sent only as positive.
+- **The `reinforce` description matches the code (#154).** It said the labels
+  were ignored unless self-tuning recall was on; they always reach the
+  engine's learning loop, and only the local re-rank boost depends on
+  self-tuning.
+- **Opt-in entity-graph expansion (#157)**: `expand_entities` on
+  `yantrikdb_recall` follows entity-graph edges to add related records.
+  Default off on embedded; refused with `as_of`.
+- **`since`/`until` use the engine's native time window in embedded mode
+  (#159)**, so `top_k` is chosen inside the window instead of filtered after.
+  HTTP and `as_of` recalls keep the post-filter.
+- Tests:
+  - the test fixture clears every `YANTRIKDB_*` variable instead of a
+    hand-kept list of 42 (#151);
+  - `YANTRIKDB_REQUIRE_NATIVE_ENGINE=1` turns the engine skip into an error
+    in lanes that promise the engine, and the probe uses `-E -P` so a
+    `pip install --user` engine stays visible (#155);
+  - `test_minus_capital_i_is_what_dropped_user_site` no longer depends on
+    `PYTHONNOUSERSITE` in the caller's environment (it failed under the
+    engine release gate, which exports it).
+- README: the default tool count and the install footprint were stale.
+
 ## [0.34.0] — 2026-12-11 — engine 0.28.x
 
 ### Engine 0.28.x admitted

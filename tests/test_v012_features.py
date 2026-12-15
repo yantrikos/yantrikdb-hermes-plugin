@@ -28,6 +28,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+def _wait(p, timeout=10):
+    t = getattr(p, "_prefetch_thread", None)
+    if t is not None:
+        t.join(timeout=timeout)
+
+
+
 @pytest.fixture
 def mock_client(client_module) -> MagicMock:
     c = MagicMock(spec=client_module.YantrikDBClient)
@@ -171,8 +178,11 @@ class TestRecallProvenance:
         """Hermes injects this into the user's own message, so unlabelled
         recall arrives carrying the user's authority."""
         p = _provider(provider_module, mock_client, monkeypatch)
-        with p._prefetch_lock:
-            p._prefetch_results["s1"] = "- user prefers dark mode"
+        mock_client.recall.return_value = {
+            "results": [{"text": "- user prefers dark mode", "score": 0.9}],
+        }
+        p.queue_prefetch("q", session_id="s1")
+        _wait(p)
         block = p.prefetch("q", session_id="s1")
         low = block.lower()
         assert "from memory" in low
@@ -181,8 +191,9 @@ class TestRecallProvenance:
     def test_frame_stays_cheap(self, provider_module, mock_client, monkeypatch):
         """Fixed per-turn overhead, right after a release spent cutting it."""
         p = _provider(provider_module, mock_client, monkeypatch)
-        with p._prefetch_lock:
-            p._prefetch_results["s1"] = "x"
+        mock_client.recall.return_value = {"results": [{"text": "x", "score": 0.9}]}
+        p.queue_prefetch("q", session_id="s1")
+        _wait(p)
         overhead = len(p.prefetch("q", session_id="s1")) - len("x")
         assert overhead < 140, f"{overhead} chars of framing per turn is too much"
 

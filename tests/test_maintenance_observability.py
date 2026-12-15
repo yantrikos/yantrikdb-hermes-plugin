@@ -98,7 +98,7 @@ def test_open_breaker_names_its_gate(provider_module, mock_client, monkeypatch, 
 
 def test_completed_pass_is_recorded(provider_module, mock_client, monkeypatch, tmp_path):
     p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
-    p._run_maintenance = lambda reason: True
+    p._run_maintenance = lambda reason, **kw: True
     _open_floor(p)
     _tick(p, CADENCE)
     assert p._maintenance_state == "completed"
@@ -106,10 +106,50 @@ def test_completed_pass_is_recorded(provider_module, mock_client, monkeypatch, t
     assert p._last_maintenance_turn == CADENCE
 
 
+def test_skipped_caller_does_not_mask_a_running_pass(provider_module, mock_client, monkeypatch, tmp_path):
+    """A lock-busy caller reports its own skip, but not as the running state."""
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    p._maintenance_state = "running"
+    p._maintenance_lock.acquire()
+    try:
+        outcome: list[str] = []
+        ok = p._run_maintenance(reason="probe", outcome=outcome)
+        assert ok is False
+        assert outcome == ["skipped"]
+        assert p._maintenance_state == "running", \
+            "a skipped caller overwrote the state of the pass that holds the lock"
+    finally:
+        p._maintenance_lock.release()
+
+
+def test_every_skip_in_run_maintenance_names_its_gate(provider_module, mock_client, monkeypatch, tmp_path):
+    """A skip that becomes the shown state carries a reason, never a stale one."""
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    p._maintenance_skip_reason = "stale-from-an-earlier-pass"
+
+    p._breaker_open = lambda: True
+    assert p._run_maintenance(reason="probe") is False
+    assert (p._maintenance_state, p._maintenance_skip_reason) == ("skipped", "breaker_open")
+
+    p._breaker_open = lambda: False
+    p._maintenance_shutdown = True
+    assert p._run_maintenance(reason="probe") is False
+    assert p._maintenance_skip_reason == "stopping"
+
+    p._maintenance_shutdown = False
+    p._maintenance_state = "completed"
+    p._maintenance_lock.acquire()
+    try:
+        assert p._run_maintenance(reason="probe") is False
+        assert (p._maintenance_state, p._maintenance_skip_reason) == ("skipped", "pass_running")
+    finally:
+        p._maintenance_lock.release()
+
+
 def test_failed_pass_releases_the_turn_slot(provider_module, mock_client, monkeypatch, tmp_path):
     """The slot is claimed before the pass starts; a failure must give it back."""
     p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
-    p._run_maintenance = lambda reason: False
+    p._run_maintenance = lambda reason, **kw: False
     _open_floor(p)
     before_at = p._last_maintenance_at
 
@@ -123,7 +163,7 @@ def test_failed_pass_releases_the_turn_slot(provider_module, mock_client, monkey
 def test_failure_state_survives_into_the_next_turn(provider_module, mock_client, monkeypatch, tmp_path):
     """A failed pass is not overwritten by 'below cadence' until the next gate run."""
     p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
-    p._run_maintenance = lambda reason: False
+    p._run_maintenance = lambda reason, **kw: False
     _open_floor(p)
     _tick(p, CADENCE)
     assert p._maintenance_state == "failed"
@@ -139,7 +179,7 @@ def _blocked_failing_pass(p, turn: int = CADENCE):
     started = threading.Event()
     release = threading.Event()
 
-    def slow_failure(reason):
+    def slow_failure(reason, **kwargs):
         started.set()
         assert release.wait(5), "the test never released the pass"
         return False

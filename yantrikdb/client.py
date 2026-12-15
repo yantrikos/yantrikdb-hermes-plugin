@@ -260,6 +260,40 @@ class YantrikDBConfig:
     # middle into the substrate (see on_pre_compress). On by default; set
     # False to skip the write when gists keep merging into unrelated records.
     compression_gist: bool = True
+    # scrub_hex_mode (#160): how the secret scrubber treats 32+ character hex.
+    #
+    # Every automatic write (the user turn, extraction candidates, the
+    # conversation buffer, the compression gist, delegations, the MEMORY.md
+    # mirror, the automatic recall query) and the explicit write tools pass
+    # through ``yantrikdb.scrub`` first. There is deliberately NO setting that
+    # turns scrubbing off. This knob only decides long hex:
+    #
+    #   "cue" (default) — hex next to a hash cue (``commit``, ``sha256:``,
+    #       git operations) is kept; every other 32+ hex value is redacted.
+    #   "strict"        — all 32+ hex is redacted, commit SHAs included.
+    #
+    # An unrecognised value is read as "strict": a typo must not weaken it.
+    scrub_hex_mode: str = "cue"
+    # capture (#161): how much of each conversation is kept automatically.
+    #
+    #   "off"          — nothing is captured from turns.
+    #   "user" (default) — the user turn goes to the main store, exactly as
+    #       before the ledger existed. The ledger is never opened.
+    #   "conversation" — every user and assistant message goes to the LEDGER,
+    #       a separate store file (``ledger_path``); the main store stops
+    #       collecting raw user turns. Tool results are skipped (counted).
+    #   "full"         — as "conversation", plus the scrubbed, clipped tool
+    #       output.
+    #
+    # Embedded mode only for now: in HTTP mode anything above "user" logs one
+    # warning and behaves as "user". An unknown value reads as "user".
+    capture: str = "user"
+    # Per-role character limits for ledger records. Over the limit a record
+    # keeps its head (60%) and tail (40%) around a marker with the original
+    # length. Scrubbing runs on the whole text before the clip.
+    capture_limits: str = "user:25000,assistant:12000,tool:4000"
+    # Ledger store file; empty = ``yantrikdb-ledger.db`` beside the main store.
+    ledger_path: str = ""
     # tool_profile (v0.10.0): how many tools the model sees every turn.
     #
     #   "core" (default) — the 7 tools an agent actually reaches for. ~1.1k
@@ -339,8 +373,19 @@ class YantrikDBConfig:
     # A1 (recall auto-injection): Hermes already calls prefetch() per turn
     # and joins the result into context. v0.5 adds a min-score filter and a
     # token-budget cap so noisy/long results don't blow the prompt.
-    auto_recall_min_score: float = 0.4
-    auto_recall_token_budget: int = 600
+    #
+    # #163 defaults, chosen on LongMemEval-S through the provider hooks (150-question
+    # sweep, floors 0.25-0.40 x budgets 600/1200/2000 tokens): the block held every gold
+    # session on 55.0% of answerable questions at 0.4/600 and on 88.6% at 0.25/2000.
+    # A fixed floor does not separate answerable from unanswerable questions with the
+    # bundled embedder, so it only trims noise; 0.25 won at every budget. The block is
+    # capped at 10 memories, so 2000 is a ceiling (median block ~800 tokens).
+    auto_recall_min_score: float = 0.25
+    auto_recall_token_budget: int = 2000
+    # #163: prefetch() recalls for the CURRENT query, synchronously, and waits at
+    # most this long. On a miss the turn gets no memory block (never an older one).
+    # 0 or less turns the automatic memory block off.
+    auto_recall_deadline_ms: int = 250
     # A2 (skill auto-attach): queue_prefetch also runs skill_search; if any
     # skill matches the user message with similarity >= threshold, its body
     # surfaces in system_prompt_block(). The right procedure appears when
@@ -378,6 +423,41 @@ class YantrikDBConfig:
     # doesn't outrank canonical memories. Users who want to see candidates
     # opt in (per-call recall arg also overrides this).
     recall_includes_candidates: bool = False
+
+    # Cross-encoder rerank for the explicit recall tool (yantrikdb_recall).
+    #
+    # The engine (0.26.0+) reorders its top `rerank_pool` candidates with an
+    # attached cross-encoder (yantrikdb/reranker.py: ms-marco-MiniLM-L6-v2,
+    # int8 ONNX). On LongMemEval-S that lifts any@1 from 86.8 to 92.8 for
+    # about 0.4 s per call on a 16-core desktop. Only the tool reranks: the
+    # automatic per-turn recall (prefetch, 250 ms deadline) never does.
+    #
+    # On by default. Needs the optional [rerank] extra and a one-time model
+    # download from the Hugging Face Hub; without either, the tool returns
+    # plain recall marked `reranked: false` (logged once). Embedded mode
+    # only: yantrikdb-server's /v1/recall has no rerank field, so over HTTP
+    # nothing is sent and results are `reranked: false`.
+    recall_rerank: bool = True
+    # Tokens per (query, record) pair the full cross-encoder reads. A longer
+    # record keeps its first 32 tokens plus the window that best matches the
+    # query (`rerank_window`). Head-only truncation at 128 lost to 256 on a
+    # copy of a real store (14 losses / 4 wins, p = 0.031: the answers sat
+    # past the first 128 tokens); with the window, 128 matched 256 there
+    # (8 wins / 5 losses) and on LongMemEval-S, at about half the cost.
+    rerank_max_tokens: int = 128
+    # Query-aware window for records longer than the cap; false = head only.
+    rerank_window: bool = True
+    # Candidates the cross-encoder scores. The engine reads this through
+    # YANTRIKDB_RERANK_POOL once per process, so the first engine opened in a
+    # process fixes it for every store in that process.
+    rerank_pool: int = 50
+    # Prescreen: a 2-layer cross-encoder (ms-marco-TinyBERT-L2-v2) reads every
+    # candidate and the full model reads only its best `rerank_keep`; the rest
+    # follow below them. 0 turns the prescreen off (the full model reads the
+    # whole pool, as before). 8 kept LongMemEval-S and the real-store holdout
+    # within a point of the full pass at about a third of the cost; see
+    # reranker.py.
+    rerank_keep: int = 8
 
     # v0.5.0+ Wave E — cross-agent shared brain (OPT-IN, default off).
     #
@@ -563,6 +643,12 @@ class YantrikDBConfig:
             compression_gist=_parse_bool(
                 _profile_env("YANTRIKDB_COMPRESSION_GIST"), default=True,
             ),
+            scrub_hex_mode=_parse_hex_mode(_profile_env("YANTRIKDB_SCRUB_HEX_MODE", "cue")),
+            capture=_parse_capture(_profile_env("YANTRIKDB_CAPTURE", "user")),
+            capture_limits=_profile_env(
+                "YANTRIKDB_CAPTURE_LIMITS", "user:25000,assistant:12000,tool:4000",
+            ),
+            ledger_path=_profile_env("YANTRIKDB_LEDGER_PATH", ""),
             maintenance_cadence_turns=_parse_int(
                 _profile_env("YANTRIKDB_MAINTENANCE_CADENCE_TURNS"), 40,
             ),
@@ -614,10 +700,13 @@ class YantrikDBConfig:
                 _profile_env("YANTRIKDB_SURFACE_RECENT_SKILLS"), default=True,
             ),
             auto_recall_min_score=_parse_float(
-                _profile_env("YANTRIKDB_AUTO_RECALL_MIN_SCORE"), 0.4,
+                _profile_env("YANTRIKDB_AUTO_RECALL_MIN_SCORE"), 0.25,
             ),
             auto_recall_token_budget=_parse_int(
-                _profile_env("YANTRIKDB_AUTO_RECALL_TOKEN_BUDGET"), 600,
+                _profile_env("YANTRIKDB_AUTO_RECALL_TOKEN_BUDGET"), 2000,
+            ),
+            auto_recall_deadline_ms=_parse_int(
+                _profile_env("YANTRIKDB_AUTO_RECALL_DEADLINE_MS"), 250,
             ),
             auto_skill_attach=_parse_bool(
                 _profile_env("YANTRIKDB_AUTO_SKILL_ATTACH"), default=True,
@@ -650,6 +739,17 @@ class YantrikDBConfig:
                 _profile_env("YANTRIKDB_RECALL_INCLUDES_CANDIDATES"),
                 default=False,
             ),
+            recall_rerank=_parse_bool(
+                _profile_env("YANTRIKDB_RECALL_RERANK"), default=True,
+            ),
+            rerank_max_tokens=_parse_int(
+                _profile_env("YANTRIKDB_RERANK_MAX_TOKENS"), 128,
+            ),
+            rerank_window=_parse_bool(
+                _profile_env("YANTRIKDB_RERANK_WINDOW"), default=True,
+            ),
+            rerank_pool=_parse_int(_profile_env("YANTRIKDB_RERANK_POOL"), 50),
+            rerank_keep=_parse_int(_profile_env("YANTRIKDB_RERANK_KEEP"), 8),
             shared_brain_namespace=_profile_env(
                 "YANTRIKDB_SHARED_BRAIN_NAMESPACE", "",
             ).strip(),
@@ -753,7 +853,7 @@ class YantrikDBConfig:
             return cfg
         int_fields = {
             "top_k", "retry_total", "max_text_len", "embedding_dim",
-            "auto_recall_token_budget", "auto_skill_max_bodies",
+            "auto_recall_token_budget", "auto_recall_deadline_ms", "auto_skill_max_bodies",
             "pending_conflicts_max_surfaced",
         }
         float_fields = {
@@ -783,6 +883,12 @@ class YantrikDBConfig:
                 continue
             if key == "url" and isinstance(val, str):
                 setattr(cfg, key, val.rstrip("/"))
+            elif key == "scrub_hex_mode":
+                setattr(cfg, key, _parse_hex_mode(val))
+            elif key == "capture":
+                setattr(cfg, key, _parse_capture(val))
+            elif key == "capture_limits" and isinstance(val, dict):
+                setattr(cfg, key, ",".join(f"{k}:{v}" for k, v in val.items()))
             elif key in int_fields:
                 setattr(cfg, key, _parse_int(val, getattr(cfg, key)))
             elif key in float_fields:
@@ -807,6 +913,39 @@ class YantrikDBConfig:
                 else:
                     setattr(cfg, key, val)
         return cfg
+
+
+_SCRUB_HEX_MODES = ("cue", "strict")
+
+
+def _parse_hex_mode(raw: Any) -> str:
+    """``cue`` or ``strict``; empty means the default ``cue``, anything else ``strict``.
+
+    An unknown mode would make every scrub raise and every write fail closed, and
+    silently falling back to the weaker default would undo what the operator
+    asked for. The stricter reading keeps both: writes continue, nothing that
+    "strict" would redact survives. The fallback is logged.
+    """
+    s = str(raw if raw is not None else "").strip().lower()
+    if not s:
+        return "cue"
+    if s in _SCRUB_HEX_MODES:
+        return s
+    logger.warning("YantrikDB scrub_hex_mode %r is not 'cue' or 'strict'; using 'strict'", raw)
+    return "strict"
+
+
+def _parse_capture(raw: Any) -> str:
+    """off | user | conversation | full; empty or unknown reads as ``user`` (today's behaviour)."""
+    s = str(raw if raw is not None else "").strip().lower()
+    if not s:
+        return "user"
+    if s in ("off", "user", "conversation", "full"):
+        return s
+    logger.warning(
+        "YantrikDB capture %r is not off/user/conversation/full; using 'user'", raw,
+    )
+    return "user"
 
 
 def _parse_int(raw: Any, default: int) -> int:
@@ -977,6 +1116,11 @@ class YantrikDBClient:
       failing calls in the Hermes log stream.
     """
 
+    supports_time_window = False
+    # yantrikdb-server's RecallRequest has no rerank field (its rerank stage is
+    # an identity seam), so the provider never asks this backend to rerank.
+    supports_rerank = False
+
     def __init__(self, config: YantrikDBConfig, session: Session | None = None):
         self.config = config
         self._session = session if session is not None else self._build_session(config)
@@ -1080,6 +1224,10 @@ class YantrikDBClient:
         metadata: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
         supersedes_rid: str | None = None,
+        source: str | None = None,
+        author: str | None = None,
+        mechanism: str | None = None,
+        basis: str = "asserted",
     ) -> dict[str, Any]:
         # Same provenance cut as the embedded backend (DD-01, 2026-11-21): the
         # field pair is what a reader needs to tell "said" from "verified", and
@@ -1087,8 +1235,12 @@ class YantrikDBClient:
         # values win; a payload that is not a dict is left alone.
         if metadata is None or isinstance(metadata, dict):
             metadata = dict(metadata or {})
+            if author is not None:
+                metadata["author"] = author
+            if mechanism is not None:
+                metadata["source"] = mechanism
             metadata.setdefault("temporal_kind", "observation")
-            metadata.setdefault("confidence_basis", "asserted")
+            metadata.setdefault("confidence_basis", basis)
         # Correction chains are an embedded-only capability: the HTTP backend
         # has no endpoint for link creation. Refuse loudly instead of letting
         # the kwarg fall into a TypeError at the first tool call.
@@ -1121,6 +1273,8 @@ class YantrikDBClient:
             body["metadata"] = metadata
         if idempotency_key:
             body["idempotency_key"] = idempotency_key
+        if source is not None:
+            body["source"] = source
         # Server returns 200 {stored:false, idempotency_conflict:true, rid} on
         # a same-key/divergent-text conflict (byte-identical to embedded), so
         # the response flows through unchanged; a same-key/same-text hit
@@ -1160,6 +1314,9 @@ class YantrikDBClient:
         domain: str | None = None,
         include_superseded: bool = False,
         as_of: float | str | None = None,
+        skip_reinforce: bool = False,
+        include_consolidated: bool = False,
+        expand_entities: bool = False,
     ) -> dict[str, Any]:
         # Historical recall is an embedded-only capability: the HTTP backend
         # neither filters superseded predecessors nor resolves a past instant.
@@ -1170,11 +1327,32 @@ class YantrikDBClient:
                 "include_superseded/as_of are not available over the HTTP backend; "
                 "use the embedded backend (YANTRIKDB_MODE=embedded)"
             )
+        # `skip_reinforce` is embedded-only too: the server's RecallRequest has no
+        # such field, so forwarding it would be silently ignored — and a caller
+        # that asked for a read-only recall would get a writing one. Refuse, the
+        # same way include_superseded does.
+        if skip_reinforce:
+            raise YantrikDBClientError(
+                "skip_reinforce is not available over the HTTP backend; "
+                "use the embedded backend (YANTRIKDB_MODE=embedded)"
+            )
         body: dict[str, Any] = {
             "query": query,
             "namespace": namespace or self.config.namespace,
             "top_k": int(top_k or self.config.top_k),
         }
+        # The server's RecallRequest carries this field; only send it when asked
+        # so a plain recall keeps its exact request shape.
+        if include_consolidated:
+            body["include_consolidated"] = True
+        # The HTTP gateway defaults `expand_entities` to true (RFC 009), while
+        # the embedded binding defaults it to false. Sending only `true` means
+        # the flag can enable expansion over HTTP but cannot disable it; sending
+        # `false` by default would change existing HTTP recall behavior. That is
+        # a maintainer decision, so this client keeps the current contract and
+        # the tool description names the per-backend default.
+        if expand_entities:
+            body["expand_entities"] = True
         if memory_type:
             body["memory_type"] = memory_type
         if domain:
