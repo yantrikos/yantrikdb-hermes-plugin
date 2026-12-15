@@ -532,10 +532,7 @@ FORGET_SCHEMA = {
             },
             "reason": {
                 "type": "string",
-                "description": (
-                    "Optional tombstone tag, e.g. user_request, "
-                    "consolidation, conflict_burndown."
-                ),
+                "description": "Tombstone tag.",
             },
         },
         "required": ["rid"],
