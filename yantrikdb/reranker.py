@@ -232,12 +232,12 @@ class OnnxCrossEncoder:
             self._terms[i] = t
         return t
 
-    def _score_windows(self, query: str, docs: list[str]) -> list[float]:
+    def _score_windows(self, query: str, docs: list[str], head: int) -> list[float]:
         np = self._np
         q = self._tok.encode(query, add_special_tokens=False).ids[:self.max_length // 2]
         room = self.max_length - len(q) - 3
         cut = choose_windows(q, [e.ids for e in self._tok.encode_batch(docs, add_special_tokens=False)],
-                             room, self.window_head, self._is_term)
+                             room, head, self._is_term)
         lens = [len(q) + len(d) + 3 for d in cut]
         out = np.empty(len(docs), dtype=np.float32)
         # Batched like the head path (shortest text first), so an int8 model,
@@ -264,7 +264,7 @@ class OnnxCrossEncoder:
         np = self._np
         query = query[:_MAX_QUERY_CHARS]
         if self.window_head is not None:
-            return self._score_windows(query, list(docs)) if docs else []
+            return self._score_windows(query, list(docs), self.window_head) if docs else []
         out = np.empty(len(docs), dtype=np.float32)
         # Shortest first, so each padded batch wastes little.
         order = sorted(range(len(docs)), key=lambda i: len(docs[i]))
@@ -540,7 +540,7 @@ def load_reranker(max_tokens: int, keep: int = 0, window: bool = True) -> Any | 
         pre = _load_prescreen()
         model = final if pre is None else CascadeReranker(pre, final, keep)
         _MODELS[key] = model
-    if model is not final:
+    if pre is not None and model is not final:
         logger.info("YantrikDB rerank: prescreen %s keeps %d for %s", pre.name, keep, final.name)
     return model
 
