@@ -322,40 +322,52 @@ Without these, sentence-transformers / huggingface_hub output can pollute the ag
 
 ### Optional: cross-encoder rerank for the recall tool
 
-The `yantrikdb_recall` tool reranks its results with a cross-encoder
-(`cross-encoder/ms-marco-MiniLM-L6-v2`, the int8 ONNX export for your CPU): the
-engine (0.26.0+) takes its top 50 candidates and reorders them by how well each
-one answers the query. It is **on by default** and needs one optional extra:
+The `yantrikdb_recall` tool reranks its results with cross-encoders: the engine
+(0.26.0+) takes its top 50 candidates, a small cross-encoder
+(`cross-encoder/ms-marco-TinyBERT-L2-v2`) reads all of them, and the full one
+(`cross-encoder/ms-marco-MiniLM-L6-v2`, the int8 ONNX export for your CPU) reorders
+the 8 the small one ranks highest by how well each answers the query. It is **on by
+default** and needs one optional extra:
 
 ```bash
 pip install 'yantrikdb-hermes-plugin[rerank]'   # onnxruntime + huggingface-hub (no torch)
 ```
 
-- **First use downloads the model** from the Hugging Face Hub (`tokenizer.json` and
-  one ONNX file, about 23 MB) into the HF cache, on the first recall tool call, not
-  at startup. After that it loads from the cache. Offline hosts can warm the cache
-  once and then set `HF_HUB_OFFLINE=1`.
+- **First use downloads the models** from the Hugging Face Hub (`tokenizer.json` and
+  one ONNX file each, about 23 MB + 18 MB) into the HF cache, on the first recall tool
+  call, not at startup. After that they load from the cache. Offline hosts can warm the
+  cache once and then set `HF_HUB_OFFLINE=1`.
 - **It never breaks recall.** Without the extra, with an older engine, in HTTP mode
   (yantrikdb-server has no rerank stage) or when the download fails, the tool
   returns plain recall with `"reranked": false`. The reason is logged once. A
-  failed download is retried after 10 minutes.
+  failed download is retried after 10 minutes. Without the small model, the full one
+  reads all 50 candidates (slower, same ranking as before).
 - **Only the tool reranks.** The automatic memory block that each turn gets
   (`prefetch`, 250 ms deadline) never does.
-- **Cost:** on a 16-core desktop, measured sequentially, about 0.4 s per tool call
-  (p50 382 ms, p95 454 ms, against 62 / 91 ms without rerank). The first call takes
-  about 1.4 s because it loads the model. Expect more on smaller CPUs.
+- **Cost:** time in the rerank stage, p50 / p95, measured sequentially: about
+  110-130 / 150-180 ms on a 16-core desktop, 130-170 / 185-230 ms on the same desktop
+  pinned to 4 cores, and about 500-550 / 700-750 ms on a 4-core 2013 Xeon without
+  AVX2 (it was 0.2-0.7 s, 0.3-1 s and 1.6-4.2 s before the prescreen). The first call
+  takes longer because it loads the models.
 - **Settings:** `YANTRIKDB_RECALL_RERANK=false` turns it off.
-  `YANTRIKDB_RERANK_MAX_TOKENS` (default 256) sets the tokens read per (query,
-  memory) pair. 128 is faster and ties on short memories, but it loses on memories
-  of roughly 700-1,900 characters. `YANTRIKDB_RERANK_POOL` (default 50) sets the number of candidates
-  scored; the engine reads it once per process.
-- Reranked results carry `rerank_score` (the cross-encoder's logit, which sets the
-  order); `score` is still the engine's own score.
+  `YANTRIKDB_RERANK_KEEP` (default 8) is how many candidates the full model reads;
+  `0` makes it read all of them (the previous behaviour, 2-8x slower).
+  `YANTRIKDB_RERANK_MAX_TOKENS` (default 128) sets the tokens the full model reads per
+  (query, memory) pair; a longer memory is read by its first 32 tokens plus the part
+  that best matches the query (`YANTRIKDB_RERANK_WINDOW=off` reads the head only).
+  `YANTRIKDB_RERANK_POOL` (default 50) sets the number of candidates; the engine reads
+  it once per process.
+- Reranked results carry `rerank_score` (the full model's logit, which sets the
+  order; candidates it did not read get placeholder scores below those); `score` is
+  still the engine's own score.
 
 On LongMemEval-S (500 questions) reranking lifts recall any@1 from 86.8 to 92.8 on the
-raw engine. Through this plugin's recall tool (`benchmarks/longmemeval_retrieval.py`)
-on a seeded 150 questions (144 answerable) it lifts any@1 from 86.1 to 93.1 (12 wins
-against 2 losses, p = 0.013), all@5 from 88.2 to 95.1 and all@10 from 94.4 to 98.6.
+raw engine; the small-model prescreen keeps it at 92.6 (2 wins / 3 losses against
+the full model reading every candidate) at an eighth to a half of the time. Through
+this plugin's recall tool (`benchmarks/longmemeval_retrieval.py`) on a seeded 150
+questions (144 answerable), reranking (full model, 256 tokens) lifts any@1 from 86.1
+to 93.1 (12 wins against 2 losses, p = 0.013), all@5 from 88.2 to 95.1 and all@10
+from 94.4 to 98.6.
 
 ## Install (alternative — HTTP backend, for HA cluster setups)
 

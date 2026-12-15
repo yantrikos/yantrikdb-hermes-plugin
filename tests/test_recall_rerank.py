@@ -112,7 +112,7 @@ def _tool(p, query="what is my cat called"):
 
 def test_tool_reranks_when_enabled_and_deps_present(make, rr, monkeypatch):
     loads = []
-    monkeypatch.setattr(rr, "load_reranker", lambda n: loads.append(n) or FakeModel())
+    monkeypatch.setattr(rr, "load_reranker", lambda n, *a: loads.append((n, *a)) or FakeModel())
     p, eng = make()
 
     out = _tool(p)
@@ -122,7 +122,7 @@ def test_tool_reranks_when_enabled_and_deps_present(make, rr, monkeypatch):
     assert len(calls) == 1, eng.recall.call_args_list
     assert calls[0]["query"] == "what is my cat called"
     assert isinstance(eng.set_reranker.call_args.args[0], FakeModel)
-    assert loads == [256], "the default token cap reaches the model"
+    assert loads == [(128, 8, True)], "the default token cap, keep and window reach the loader"
     # The engine's reranked order is kept, and the logit that set it is shown.
     assert [r["rid"] for r in out["results"]] == ["r2", "r1", "r0"]
     assert [r["rerank_score"] for r in out["results"]] == [5.0, 4.0, 3.0]
@@ -130,7 +130,7 @@ def test_tool_reranks_when_enabled_and_deps_present(make, rr, monkeypatch):
 
 def test_model_is_attached_once_not_per_call(make, rr, monkeypatch):
     loads = []
-    monkeypatch.setattr(rr, "load_reranker", lambda n: loads.append(n) or FakeModel())
+    monkeypatch.setattr(rr, "load_reranker", lambda n, *a: loads.append(n) or FakeModel())
     p, eng = make()
     for _ in range(3):
         assert _tool(p)["reranked"] is True
@@ -140,7 +140,7 @@ def test_model_is_attached_once_not_per_call(make, rr, monkeypatch):
 
 def test_rerank_off_does_not_rerank(make, rr, monkeypatch):
     loads = []
-    monkeypatch.setattr(rr, "load_reranker", lambda n: loads.append(n) or FakeModel())
+    monkeypatch.setattr(rr, "load_reranker", lambda n, *a: loads.append(n) or FakeModel())
     p, eng = make(recall_rerank=False)
 
     out = _tool(p)
@@ -200,7 +200,7 @@ def test_model_load_failure_is_soft_and_retried_later(make, rr, monkeypatch, cap
 
 
 def test_engine_without_set_reranker_stays_plain(make, rr, monkeypatch):
-    monkeypatch.setattr(rr, "load_reranker", lambda n: FakeModel())
+    monkeypatch.setattr(rr, "load_reranker", lambda n, *a: FakeModel())
     old = _engine()
     del old.set_reranker
     p, eng = make(engine=old)
@@ -214,7 +214,7 @@ def test_engine_without_set_reranker_stays_plain(make, rr, monkeypatch):
 def test_engine_fallback_is_reported_as_not_reranked(make, rr, monkeypatch):
     """The engine falls back to plain order when the reranker fails and leaves
     rerank_score unset; the tool must not claim a rerank that did not happen."""
-    monkeypatch.setattr(rr, "load_reranker", lambda n: FakeModel())
+    monkeypatch.setattr(rr, "load_reranker", lambda n, *a: FakeModel())
     eng = _engine()
     eng.recall.side_effect = lambda **kw: [dict(r, rerank_score=None) for r in _ROWS]
     p, _ = make(engine=eng)
@@ -223,7 +223,7 @@ def test_engine_fallback_is_reported_as_not_reranked(make, rr, monkeypatch):
 
 
 def test_as_of_recall_is_not_reranked(make, rr, monkeypatch):
-    monkeypatch.setattr(rr, "load_reranker", lambda n: FakeModel())
+    monkeypatch.setattr(rr, "load_reranker", lambda n, *a: FakeModel())
     p, eng = make()
     out = json.loads(p.handle_tool_call(
         "yantrikdb_recall", {"query": "cat", "as_of": "2023-05-20"},
@@ -261,7 +261,7 @@ def test_http_backend_sends_no_rerank_field(provider_module, client_module):
 
 def test_auto_recall_never_reranks(make, rr, monkeypatch):
     loads = []
-    monkeypatch.setattr(rr, "load_reranker", lambda n: loads.append(n) or FakeModel())
+    monkeypatch.setattr(rr, "load_reranker", lambda n, *a: loads.append(n) or FakeModel())
     p, eng = make(auto_recall_deadline_ms=5000)
 
     block = p.prefetch("what is my cat called", session_id="S1")
@@ -283,7 +283,7 @@ def test_auto_recall_never_reranks(make, rr, monkeypatch):
 
 
 def test_auto_recall_stays_plain_after_the_tool_attached_the_model(make, rr, monkeypatch):
-    monkeypatch.setattr(rr, "load_reranker", lambda n: FakeModel())
+    monkeypatch.setattr(rr, "load_reranker", lambda n, *a: FakeModel())
     p, eng = make(auto_recall_deadline_ms=5000)
     assert _tool(p)["reranked"] is True
     eng.recall.reset_mock()
@@ -327,20 +327,25 @@ def test_fallback_namespaces_merge_by_rerank_score(provider_module):
 def test_config_defaults_env_json_and_schema(provider_module, client_module, monkeypatch, tmp_path):
     cfg_cls = client_module.YantrikDBConfig
     d = cfg_cls()
-    assert (d.recall_rerank, d.rerank_max_tokens, d.rerank_pool) == (True, 256, 50)
+    assert (d.recall_rerank, d.rerank_max_tokens, d.rerank_pool) == (True, 128, 50)
     e = cfg_cls.from_env()
-    assert (e.recall_rerank, e.rerank_max_tokens, e.rerank_pool) == (True, 256, 50)
+    assert (e.recall_rerank, e.rerank_max_tokens, e.rerank_pool) == (True, 128, 50)
+    assert d.rerank_window is True and e.rerank_window is True
 
     monkeypatch.setenv("YANTRIKDB_RECALL_RERANK", "off")
-    monkeypatch.setenv("YANTRIKDB_RERANK_MAX_TOKENS", "128")
+    monkeypatch.setenv("YANTRIKDB_RERANK_MAX_TOKENS", "256")
     monkeypatch.setenv("YANTRIKDB_RERANK_POOL", "20")
+    monkeypatch.setenv("YANTRIKDB_RERANK_WINDOW", "off")
     e = cfg_cls.from_env()
-    assert (e.recall_rerank, e.rerank_max_tokens, e.rerank_pool) == (False, 128, 20)
+    assert (e.recall_rerank, e.rerank_max_tokens, e.rerank_pool) == (False, 256, 20)
+    assert e.rerank_window is False
 
-    # Operators can still lower it, through yantrikdb.json too.
+    # Operators can still change it, through yantrikdb.json too.
     monkeypatch.delenv("YANTRIKDB_RERANK_MAX_TOKENS")
-    (tmp_path / "yantrikdb.json").write_text(json.dumps({"rerank_max_tokens": 128}))
-    assert cfg_cls.load(tmp_path).rerank_max_tokens == 128
+    monkeypatch.delenv("YANTRIKDB_RERANK_WINDOW")
+    (tmp_path / "yantrikdb.json").write_text(json.dumps({"rerank_max_tokens": 256, "rerank_window": "false"}))
+    assert cfg_cls.load(tmp_path).rerank_max_tokens == 256
+    assert cfg_cls.load(tmp_path).rerank_window is False
 
     monkeypatch.delenv("YANTRIKDB_RECALL_RERANK")
     (tmp_path / "yantrikdb.json").write_text(json.dumps({"recall_rerank": "false"}))
@@ -349,7 +354,8 @@ def test_config_defaults_env_json_and_schema(provider_module, client_module, mon
     schema = {s["key"]: s for s in provider_module.YantrikDBMemoryProvider().get_config_schema()}
     assert schema["recall_rerank"]["default"] == "true"
     assert schema["recall_rerank"]["env_var"] == "YANTRIKDB_RECALL_RERANK"
-    assert schema["rerank_max_tokens"]["default"] == "256"
+    assert schema["rerank_max_tokens"]["default"] == "128"
+    assert schema["rerank_window"]["env_var"] == "YANTRIKDB_RERANK_WINDOW"
     assert schema["rerank_pool"]["env_var"] == "YANTRIKDB_RERANK_POOL"
 
 
@@ -361,8 +367,8 @@ def test_pool_reaches_the_engine_before_it_opens(make, rr, monkeypatch):
 
 
 def test_token_cap_is_clamped(rr):
-    assert rr.clamp_tokens(128) == 128
-    assert rr.DEFAULT_MAX_TOKENS == 256
+    assert rr.clamp_tokens(256) == 256
+    assert rr.DEFAULT_MAX_TOKENS == 128
     assert rr.clamp_tokens(4) == rr.DEFAULT_MAX_TOKENS
     assert rr.clamp_tokens(10_000) == rr.DEFAULT_MAX_TOKENS
     assert rr.clamp_tokens("x") == rr.DEFAULT_MAX_TOKENS
