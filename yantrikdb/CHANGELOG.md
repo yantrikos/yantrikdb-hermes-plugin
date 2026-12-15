@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Engine 0.30.x is admitted.** The engine range is now
+  `>=0.12.1,!=0.15.0,!=0.15.1,!=0.15.2,<0.31.0` (`pyproject.toml`, both
+  `plugin.yaml` manifests, CI, README badge). Engine 0.30.0 keeps the store
+  schema at v56, so rolling the engine back to 0.29.x works. Checked: the full
+  suite on 0.30.0 (2092 passed, as on 0.29.0), and the bake-off replay below
+  on 0.30.0 at `capture=user` and `capture=conversation`, identical to 0.29.0
+  on every question (0 paired changes on any line).
+
 ### Changed — the recall tool's rerank is 2-8x faster at the same quality
 
 - **A small cross-encoder now reads the whole pool, and the full one reads its
@@ -50,6 +60,65 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   placeholder scores below the lowest of those, in the small model's order.
 - The first tool call now loads two models (the small one adds about 18 MB to
   the one-time download).
+
+### Added
+
+- **The automatic recall block can quote what the assistant said earlier, when
+  asked.** At `capture=conversation` and `full` (embedded mode, so a ledger
+  exists), when the user's message refers back to something the assistant said
+  ("you recommended…", "remind me…", "what did you say…"), the block gets a
+  separate section after the memory lines, headed "Earlier assistant replies
+  (unconfirmed; what the assistant said, not verified facts):". It holds at most
+  two assistant turns from the ledger (read with `skip_reinforce`), each a
+  query-focused excerpt of at most 300 characters, dated and labelled with its
+  session and turn; the section adds at most 600 characters. The memory lines are
+  built first and never change: the section only uses budget they left within
+  `auto_recall_token_budget`. The ledger read runs on its own thread beside the
+  main-store recall (at most one in flight per provider); if it has not finished
+  within `auto_recall_deadline_ms`, the memory lines are served without it.
+  Nothing is stored. `yantrikdb_stats` reports the outcomes under
+  `auto_recall.assistant_fallback` (`fired`, `skipped_no_cue`,
+  `skipped_deadline`, `empty`, and `skipped_busy` / `skipped_budget` / `failed`
+  when they occur).
+- **When it fires.** Only at `capture=conversation` or `full`, in embedded mode
+  (HTTP mode has no ledger), and only when the user's message matches the
+  recall phrases. The phrase list was written after reading LongMemEval's
+  assistant-evidence questions and fits that wording; it does not fire on
+  identifier questions ("which commit merged PR 412"). At the default
+  `capture=user` nothing changes: no ledger is read and the block is the same.
+- **The recall tool does not read the ledger.** `yantrikdb_recall` without
+  `context` returns the same hits as before at every capture level; only the
+  automatic block gains the section. A host that appends the tool result to the
+  automatic block (as the bake-off's `+tool` reader does) sees the section
+  through the block.
+- **Measured** on the external bake-off's replay harness (roborick/hermes-vault-memory
+  `bakeoff/replay.py`, unmodified; LLM-free evidence presence: an answer-bearing
+  turn counts as found when ~56+ of its characters that occur nowhere else in the
+  haystack appear in what the reader receives), 100 public LongMemEval-S
+  questions, a fresh store per question, engine 0.29.0, against 0.35.1 at the
+  same capture level:
+  - assistant-evidence questions (12): automatic block 2 -> 11 found (9 gained,
+    0 lost, p = 0.004); the other 88: no change on any line; fired on 12 of 100,
+    all of them assistant-evidence questions; block + tool, all 100: 85 -> 95
+    any evidence turn, 82 -> 92 every evidence turn (one of the 10 gains is
+    run-to-run noise in the tool's hits, seen between 0.35.1 runs too).
+  - held out (the 44 assistant-evidence questions of LongMemEval-S that are not
+    in the 100, so not read when the phrases were written): 3 -> 36 of 43
+    (33 gained, 0 lost, p = 2e-10); fired on 40 of 44.
+  - the recall tool alone: unchanged (2 of 12; 3 of 43 held out).
+- **Cost.** The section adds 431-600 characters when it fires. The ledger read
+  runs beside the main recall, so the automatic recall's time (a fresh process
+  per question, 4-core host, 300 asks per arm) went from p50 24.5 / p95 49.3 ms
+  to p50 24.8 / p95 56.7 ms (+7 ms p95, paired bootstrap 95% CI +2 to +22); on
+  the turns where it fires, p95 is 113 ms. No block missed the 250 ms deadline.
+  No new settings.
+
+### Fixed
+
+- **The `capture` descriptions said the main store stops collecting the user
+  turn at `conversation` and `full`.** That stopped being true in 0.35.1: the
+  main store gets the user turn at every level but `off`. The settings schema,
+  the README table and the code comments now say so.
 
 ## [0.35.1] — 2026-12-14 — capture=conversation keeps the user turn in the main store
 

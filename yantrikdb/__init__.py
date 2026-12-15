@@ -230,6 +230,24 @@ _PREFETCH_MAX_WORKERS = 2
 # instead of a second thread. The block holds at most this many memories (measured
 # for #163: 10 beat 5 at the 2000-token budget, 20 added tokens and no coverage).
 _AUTO_RECALL_MAX_ITEMS = 10
+# Assistant-reply fallback in the automatic block (only with a ledger, i.e.
+# capture=conversation|full in embedded mode). When the user's message asks for
+# something the assistant said earlier, the block gets a separate, labelled section
+# of at most this many assistant ledger turns, each a query-focused excerpt of at
+# most _ASST_FB_HIT_CHARS, all of it (header, labels, separator) at most
+# _ASST_FB_TOTAL_CHARS and never more than the budget the main lines left.
+_ASST_FB_MAX_HITS = 2
+_ASST_FB_HIT_CHARS = 300
+_ASST_FB_TOTAL_CHARS = 600
+# An excerpt shorter than this is not worth its label; the second hit is dropped instead.
+_ASST_FB_MIN_HIT_CHARS = 80
+# Ledger rows read per fallback (assistant rows are picked from these, in rank order).
+_ASST_FB_LEDGER_TOP_K = 20
+_ASST_FB_HEADER = (
+    "Earlier assistant replies (unconfirmed; what the assistant said, not verified facts):"
+)
+# Blank line between the memory lines and the section.
+_ASST_FB_SEP = "\n\n"
 # Namespace scope diagnostics: a three-state lifecycle instead of a one-shot bool.
 _SCOPE_TTL_SECONDS = 600.0
 _SCOPE_RETRY_BACKOFF_TURNS = 3
@@ -1570,6 +1588,117 @@ def _format_recall_block(
     return "\n".join(lines)
 
 
+# Recall-intent cue: the message refers back to something the assistant said
+# ("you recommended…", "remind me…", "what did you say…"). Copied verbatim from the
+# design prototype. It was written after reading LongMemEval's assistant-evidence
+# questions, so it is tuned to that phrasing: on 400 held-out LongMemEval-S
+# questions it fired on 43/44 assistant-evidence questions and 1/356 others. It
+# will not fire on identifier questions ("which commit merged PR 412").
+_ASSISTANT_RECALL_CUE = re.compile(
+    r"\b(?:you (?:\w+ ){0,2}?(?:recommended|suggested|said|told|mentioned|provided|gave|wrote|listed|described|explained|"
+    r"shared|advised|came up with|created|made|drafted)|remind me|our (?:previous|last|earlier|prior) (?:chat|conversation|"
+    r"discussion|session)|(?:previous|last|earlier) (?:chat|conversation)|last time|you (?:had|have) (?:recommended|suggested|"
+    r"mentioned|said)|(?:did|what did) you|your (?:recommendation|suggestion|advice|list|answer))\b",
+    re.I,
+)
+_FOCUS_STOP = frozenset((
+    "a", "an", "the", "of", "to", "in", "on", "for", "and", "or", "with", "by", "at", "from",
+    "is", "are", "was", "were", "be", "been", "it", "this", "that", "these", "those", "i",
+    "you", "we", "my", "your", "our", "me", "can", "could", "would", "should", "do", "did",
+    "does", "what", "which", "who", "whom", "whose", "when", "where", "why", "how", "remind",
+    "about", "previous", "conversation", "chat", "earlier", "again", "please", "tell", "know",
+    "wondering", "going", "back", "looking", "up", "some", "any", "there", "their",
+))
+_ELLIPSIS = "…"
+
+
+def _assistant_recall_cue(query: str) -> bool:
+    """True when the message asks for something the assistant said earlier."""
+    return bool(_ASSISTANT_RECALL_CUE.search(query or ""))
+
+
+def _focus_words(query: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) > 2 and w not in _FOCUS_STOP}
+
+
+def _focus_snippet(text: str, query: str, width: int, step: int = 40) -> str:
+    """The part of ``text`` (at most ``width`` characters, ellipses included) that
+    covers the most distinct content words of ``query``; ties go to the earliest.
+
+    The design prototype's window search, with the window shrunk by the two
+    ellipses so the result never exceeds ``width``.
+    """
+    if len(text) <= width:
+        return text
+    inner = max(1, width - 2)
+    words = _focus_words(query)
+    low = text.lower()
+    best, best_i = -1, 0
+    for i in range(0, max(1, len(text) - inner + 1), step):
+        win = low[i:i + inner]
+        sc = sum(1 for w in words if w in win)
+        if sc > best:
+            best, best_i = sc, i
+    a = best_i
+    if a > 0:
+        sp = text.find(" ", a)
+        a = sp + 1 if 0 <= sp < a + 30 else a
+    return (
+        (_ELLIPSIS if a > 0 else "")
+        + text[a:a + inner].rstrip()
+        + (_ELLIPSIS if a + inner < len(text) else "")
+    )
+
+
+def _hit_metadata(r: dict[str, Any]) -> dict[str, Any]:
+    meta = r.get("metadata")
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _format_assistant_fallback(hits: list[dict[str, Any]], query: str, room: int) -> str:
+    """The labelled section of assistant ledger turns, at most ``room`` characters.
+
+    Only ``role == "assistant"`` hits, in rank order, at most ``_ASST_FB_MAX_HITS``,
+    each excerpt at most ``_ASST_FB_HIT_CHARS``. ``""`` when nothing fits.
+    """
+    room = min(room, _ASST_FB_TOTAL_CHARS)
+    out = _ASST_FB_HEADER
+    if room < len(out) + 1 + _ASST_FB_MIN_HIT_CHARS:
+        return ""
+    n = 0
+    seen: set[str] = set()
+    for r in hits:
+        if n >= _ASST_FB_MAX_HITS:
+            break
+        meta = _hit_metadata(r)
+        if meta.get("role") != "assistant":
+            continue
+        # One line per hit: the reply's own line breaks become spaces.
+        body = " ".join((r.get("text") or "").split())
+        if not body or body in seen:
+            continue
+        sid = meta.get("session_id")
+        seq = meta.get("seq")
+        label = ", ".join(part for part in (
+            _iso_date(r.get("created_at")),
+            f"session {sid}" if isinstance(sid, str) and sid else "",
+            f"turn {seq}" if isinstance(seq, int) and not isinstance(seq, bool) else "",
+        ) if part)
+        prefix = f"- [{label}] " if label else "- "
+        width = min(_ASST_FB_HIT_CHARS, room - len(out) - 1 - len(prefix))
+        if width < _ASST_FB_MIN_HIT_CHARS:
+            break
+        out += "\n" + prefix + _focus_snippet(body, query, width)
+        seen.add(body)
+        n += 1
+    return out if n else ""
+
+
 def _utc_from_epoch(ts: Any) -> datetime | None:
     if isinstance(ts, bool) or not isinstance(ts, (int, float)):
         return None
@@ -1907,6 +2036,15 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._auto_recall_inflight = False
         self._auto_recall_counts: dict[str, int] = {}
         self._auto_recall_ms: deque[float] = deque(maxlen=200)
+        # Assistant-reply fallback (ledger only): outcome counters and the recent
+        # ledger read times, which decide whether a read can still fit the deadline.
+        self._asst_fb_counts: dict[str, int] = {}
+        self._asst_fb_ms: deque[float] = deque(maxlen=50)
+        # At most one ledger read in flight per provider. It runs on its own thread,
+        # beside the main recall, and may outlive the turn that started it (engine
+        # calls cannot be cancelled); while it does, later turns skip the fallback.
+        self._asst_fb_reader: threading.Thread | None = None
+        self._asst_fb_inflight = False
 
         self._failure_count: int = 0
         self._breaker_open_until: float = 0.0
@@ -2165,10 +2303,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 "description": (
                     "How much of each conversation is kept automatically: 'off'; "
                     "'user' (default: the user turn goes to the main store, as "
-                    "before); 'conversation' (every user and assistant message goes "
-                    "to a separate ledger store, and the main store stops collecting "
-                    "raw user turns); 'full' (also the scrubbed, clipped tool "
-                    "output). Embedded mode only; HTTP mode behaves as 'user'."
+                    "before); 'conversation' (also every user and assistant message "
+                    "in a separate ledger store; the main store still gets the user "
+                    "turn); 'full' (also the scrubbed, clipped tool output). "
+                    "Embedded mode only; HTTP mode behaves as 'user'."
                 ),
                 "default": "user",
                 "env_var": "YANTRIKDB_CAPTURE",
@@ -2839,7 +2977,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
         else:
             self._maintenance_lock.release()
         for t in (
-            self._prefetch_thread, self._auto_recall_worker,
+            self._prefetch_thread, self._auto_recall_worker, self._asst_fb_reader,
             self._sync_thread, self._maintenance_thread,
         ):
             if t and t.is_alive():
@@ -3287,11 +3425,22 @@ class YantrikDBMemoryProvider(MemoryProvider):
         with self._auto_recall_lock:
             self._auto_recall_counts[outcome] = self._auto_recall_counts.get(outcome, 0) + 1
 
+    def _count_asst_fallback(self, outcome: str | None) -> None:
+        if not outcome:
+            return
+        with self._auto_recall_lock:
+            self._asst_fb_counts[outcome] = self._asst_fb_counts.get(outcome, 0) + 1
+
     def _recall_for_turn(self, query: str) -> str:
         """Run one auto-recall on the bounded worker and wait at most the deadline.
 
         The result travels in a box that only this call reads, so a late result has
         nowhere to go: it is discarded, never served to a later turn or query.
+
+        Two stages: the worker fixes the main block first, then (ledger only) may
+        append the assistant-reply fallback. At the deadline the main block is
+        served if it is ready, without the fallback, which is counted
+        ``skipped_deadline``. The fallback can therefore never cost the main block.
         """
         cfg = self._config
         deadline_ms = cfg.auto_recall_deadline_ms if cfg is not None else 250
@@ -3303,6 +3452,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
         box: dict[str, Any] = {
             "query": query, "block": "", "done": threading.Event(),
             "lock": threading.Lock(), "abandoned": False,
+            # stage 1: the main block, fixed before any fallback work starts
+            "main": "", "main_ready": False,
+            # stage 2: the fallback's outcome, and whether the caller stopped waiting for it
+            "fb_outcome": None, "fb_abandoned": False,
+            "deadline_at": time.monotonic() + deadline_ms / 1000.0,
         }
         session_gen = self._session_generation
         with self._auto_recall_lock:
@@ -3328,12 +3482,18 @@ class YantrikDBMemoryProvider(MemoryProvider):
             self._count_auto_recall("missed_busy")
             return ""
         box["done"].wait(deadline_ms / 1000.0)
+        partial = False
         with box["lock"]:
-            if not box["done"].is_set():
+            if box["done"].is_set():
+                late = False
+            elif box["main_ready"]:
+                # The main block is fixed; only the fallback is still reading.
+                box["fb_abandoned"] = True
+                late = False
+                partial = True
+            else:
                 box["abandoned"] = True
                 late = True
-            else:
-                late = False
         if late:
             self._count_auto_recall("missed_deadline")
             logger.debug("YantrikDB auto-recall missed its %d ms deadline", deadline_ms)
@@ -3345,7 +3505,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
             # The session moved (or teardown began) while we waited.
             self._count_auto_recall("discarded_session_changed")
             return ""
-        block = box["block"] if box["query"] == query else ""
+        if box["query"] != query:
+            block = ""
+        elif partial:
+            block = box["main"]
+            self._count_asst_fallback("skipped_deadline")
+        else:
+            block = box["block"]
+            self._count_asst_fallback(box["fb_outcome"])
         self._count_auto_recall("served" if block else "empty")
         return block
 
@@ -3353,10 +3520,20 @@ class YantrikDBMemoryProvider(MemoryProvider):
         started = time.perf_counter()
         block = ""
         error = False
+        query = ""
+        lbox: dict[str, Any] | None = None
+        fb_pre: str | None = None
         try:
             # The query is the user's message, and the engine keeps recall
             # queries (the knowledge-gap demand log): it is a write too.
             query, _ = self._scrub(box["query"])
+            # The cue is a regex on the message: free. When it matches, the ledger
+            # read starts now, on its own thread, and runs beside the main recall.
+            try:
+                lbox, fb_pre = self._asst_fb_start(query, box)
+            except Exception as e:  # noqa: BLE001 - the fallback never costs the main block
+                logger.debug("YantrikDB assistant-reply fallback failed to start: %s", e)
+                lbox, fb_pre = None, "failed"
             block = self._build_recall_block(query)
             self._record_success()
         except ScrubError as e:
@@ -3372,6 +3549,26 @@ class YantrikDBMemoryProvider(MemoryProvider):
         except Exception as e:  # noqa: BLE001 - a formatting bug must cost one block, not the turn
             error = True
             logger.debug("YantrikDB auto-recall failed unexpectedly: %s", e)
+        if not error:
+            # Stage 1 done: from here on the main block is what the caller serves at
+            # the deadline, whatever the fallback does.
+            with box["lock"]:
+                box["main"] = block
+                box["main_ready"] = True
+                gone = box["abandoned"]
+            if not gone:
+                # Whatever goes wrong here, the worker must still free the slot and
+                # publish the main block below.
+                try:
+                    if lbox is None:
+                        extra, box["fb_outcome"] = "", fb_pre
+                    else:
+                        extra, box["fb_outcome"] = self._asst_fb_finish(query, block, lbox, box)
+                except Exception as e:  # noqa: BLE001 - the fallback never costs the main block
+                    logger.debug("YantrikDB assistant-reply fallback failed: %s", e)
+                    extra, box["fb_outcome"] = "", "failed"
+                if extra:
+                    block = f"{block}{_ASST_FB_SEP}{extra}" if block else extra
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         # Free the slot before waking the caller, so the next turn can start at once.
         with self._auto_recall_lock:
@@ -3384,6 +3581,87 @@ class YantrikDBMemoryProvider(MemoryProvider):
             late = box["abandoned"]
         if late:
             self._count_auto_recall("late_discarded")
+
+    def _asst_fb_start(
+        self, query: str, box: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """Stage 2a, before the main recall: start the ledger read if the cue matches.
+
+        Returns ``(read box, None)`` when a read started, else ``(None, outcome)``;
+        the outcome is ``None`` without a ledger (``capture=user``: nothing is read
+        and nothing is counted). No read starts when one is still in flight (no
+        pile-up), or when recent reads (median) took longer than the time left:
+        those would only be thrown away at the deadline. Each such admission skip
+        drops the oldest sample, so one slow cold read cannot switch the fallback off
+        for good.
+        """
+        ledger = self._ledger
+        if ledger is None:
+            return None, None
+        if not _assistant_recall_cue(query):
+            return None, "skipped_no_cue"
+        left_ms = (box["deadline_at"] - time.monotonic()) * 1000.0
+        lbox: dict[str, Any] = {"hits": [], "error": False, "done": threading.Event()}
+        with self._auto_recall_lock:
+            if self._asst_fb_inflight:
+                return None, "skipped_busy"
+            recent = sorted(self._asst_fb_ms)
+            expect_ms = recent[len(recent) // 2] if recent else 0.0
+            if left_ms <= expect_ms:
+                if recent:
+                    self._asst_fb_ms.popleft()
+                return None, "skipped_deadline"
+            self._asst_fb_inflight = True
+            reader = threading.Thread(
+                target=self._asst_fb_read, args=(ledger, query, lbox),
+                daemon=True, name="yantrikdb-assistant-fallback",
+            )
+            self._asst_fb_reader = reader
+            try:
+                reader.start()
+            except RuntimeError:  # interpreter cannot start a thread (shutdown, limits)
+                self._asst_fb_inflight = False
+                return None, "failed"
+        return lbox, None
+
+    def _asst_fb_read(self, ledger: Any, query: str, lbox: dict[str, Any]) -> None:
+        """The ledger read (``skip_reinforce``), on its own thread. Its result goes only
+        to the box of the turn that started it; a late result is never served."""
+        t0 = time.perf_counter()
+        try:
+            resp = ledger.recall(query, top_k=_ASST_FB_LEDGER_TOP_K, skip_reinforce=True)
+            lbox["hits"] = list((resp or {}).get("results") or [])
+        except Exception as e:  # noqa: BLE001 - the fallback never costs the main block
+            lbox["error"] = True
+            logger.debug("YantrikDB assistant-reply fallback read failed: %s", e)
+        finally:
+            with self._auto_recall_lock:
+                self._asst_fb_ms.append((time.perf_counter() - t0) * 1000.0)
+                self._asst_fb_inflight = False
+            lbox["done"].set()
+
+    def _asst_fb_finish(
+        self, query: str, main_block: str, lbox: dict[str, Any], box: dict[str, Any],
+    ) -> tuple[str, str]:
+        """Stage 2b, after the main block is fixed: the labelled section and its outcome.
+
+        Uses only the budget the main block left (at most ``_ASST_FB_TOTAL_CHARS``
+        added, separator included) and waits for the read no longer than the
+        deadline, so the worker slot is never held past it. Ledger text was
+        scrubbed when it was written; nothing else is added. Nothing is stored.
+        """
+        cfg = self._config
+        char_cap = cfg.auto_recall_token_budget * 4 if cfg is not None else 8000
+        sep = len(_ASST_FB_SEP) if main_block else 0
+        room = min(_ASST_FB_TOTAL_CHARS, char_cap - len(main_block)) - sep
+        if room < len(_ASST_FB_HEADER) + 1 + _ASST_FB_MIN_HIT_CHARS:
+            return "", "skipped_budget"
+        if not lbox["done"].wait(max(0.0, box["deadline_at"] - time.monotonic())):
+            return "", "skipped_deadline"
+        if lbox["error"]:
+            return "", "failed"
+        extra = _format_assistant_fallback(lbox["hits"], query, room)
+        return extra, ("fired" if extra else "empty")
 
     def _build_recall_block(self, query: str) -> str:
         """Recall, filter by floor and candidate policy, format, cap at the budget."""
@@ -3425,6 +3703,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
             counts = dict(self._auto_recall_counts)
             recent = sorted(self._auto_recall_ms)
             alive = self._auto_recall_inflight
+            fb_counts = dict(self._asst_fb_counts)
+            fb_recent = sorted(self._asst_fb_ms)
         misses = sum(n for k, n in counts.items() if k.startswith("missed_"))
         out: dict[str, Any] = {
             "deadline_ms": self._config.auto_recall_deadline_ms if self._config else None,
@@ -3437,6 +3717,19 @@ class YantrikDBMemoryProvider(MemoryProvider):
         if recent:
             out["recent_recall_ms_p50"] = round(recent[len(recent) // 2], 1)
             out["recent_recall_ms_p95"] = round(recent[min(len(recent) - 1, int(len(recent) * 0.95))], 1)
+        if self._ledger is not None:
+            # The assistant-reply fallback exists only with a ledger; at capture=user
+            # this section is absent, as before.
+            fb: dict[str, Any] = {
+                k: fb_counts.get(k, 0)
+                for k in ("fired", "skipped_no_cue", "skipped_deadline", "empty")
+            }
+            fb.update({k: n for k, n in fb_counts.items() if k not in fb})
+            if fb_recent:
+                fb["recent_ledger_ms_p95"] = round(
+                    fb_recent[min(len(fb_recent) - 1, int(len(fb_recent) * 0.95))], 1
+                )
+            out["assistant_fallback"] = fb
         return out
 
     def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
@@ -3641,8 +3934,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     self._bind_source(ledger, client, rid, ns, snapshot_sid, user_src)
 
             # 1. Existing whole-message store of the user turn, at every capture level
-            # but `off`. The automatic recall block and the plain recall tool read the
-            # main store only; the ledger is read by evidence packs. Moving the turn to
+            # but `off`. The plain recall tool reads the main store only; the ledger is
+            # read by evidence packs and by the automatic block's assistant-reply
+            # fallback (assistant turns only, on a recall cue). Moving the turn to
             # the ledger alone (0.35.0) left both paths empty at capture=conversation
             # on the bake-off harness (0/100 against 84/100 at capture=user). With a
             # ledger, the stored turn points at its ledger record (#162).
