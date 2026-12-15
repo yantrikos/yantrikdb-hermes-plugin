@@ -269,17 +269,19 @@ def find_engine_ext_path() -> str | None:
     return None
 
 
-def _with_default_provenance(metadata: Any, *, temporal_kind: str = "observation") -> Any:
+def _with_default_provenance(metadata: Any, *, temporal_kind: str = "observation",
+                             basis: str = "asserted", author: str | None = None,
+                             mechanism: str | None = None) -> Any:
     """Give every write from this plugin a provenance claim (DD-01, 2026-11-21).
 
-    Records written before this cut stay unmarked **on purpose**: their origin is
-    not knowable, and inventing one afterwards would be worse than the gap. The
-    default says the honest thing about an automatic write — the user said it
-    (``asserted``), it is an observation, not a decision.
+    Four independent axes, deliberately not collapsed:
+      * ``author``     — who said it (user / assistant / subagent / system)
+      * ``source``     — the write mechanism (user_turn / extracted / hermes_delegation)
+      * ``confidence_basis`` — what the claim rests on (asserted / verification / inference)
+      * engine ``certainty`` — how sure; NOT set here, it stays an explicit call-site decision.
 
-    Explicit values always win: a caller who knows the basis sets it. Values come
-    from the engine's own vocabulary, because ``provenance_gate_mode=enforce``
-    rejects anything else.
+    Records written before this cut stay unmarked **on purpose**: their origin is
+    not knowable, and inventing one afterwards would be worse than the gap.
     """
     if metadata is not None and not isinstance(metadata, dict):
         # Not ours to interpret; leave an input we do not understand alone
@@ -287,8 +289,12 @@ def _with_default_provenance(metadata: Any, *, temporal_kind: str = "observation
         # take this branch — a payload-free write still gets a claim.
         return metadata
     meta = dict(metadata or {})
+    if author is not None:
+        meta["author"] = author          # overwrite: the caller knows the actor
+    if mechanism is not None:
+        meta["source"] = mechanism       # mechanism, not the actor
     meta.setdefault("temporal_kind", temporal_kind)
-    meta.setdefault("confidence_basis", "asserted")
+    meta.setdefault("confidence_basis", basis)
     return meta
 
 
@@ -725,6 +731,9 @@ class EmbeddedYantrikDBClient:
         idempotency_key: str | None = None,
         supersedes_rid: str | None = None,
         source: str | None = None,
+        author: str | None = None,
+        mechanism: str | None = None,
+        basis: str = "asserted",
         certainty: float | None = None,
         created_at: float | None = None,
     ) -> dict[str, Any]:
@@ -732,7 +741,9 @@ class EmbeddedYantrikDBClient:
         ns = namespace or self.config.namespace
         mt = memory_type or "semantic"
         dom = domain or "general"
-        metadata = _with_default_provenance(metadata)
+        metadata = _with_default_provenance(
+            metadata, basis=basis, author=author, mechanism=mechanism,
+        )
         # Provenance and observation time (#161, ledger records). Forwarded only
         # when set, so every existing caller sends the engine exactly what it did.
         prov: dict[str, Any] = {}
@@ -1742,7 +1753,11 @@ class EmbeddedYantrikDBClient:
             memory_type="procedural",
             namespace=SKILL_NAMESPACE,
             domain="skill",
-            metadata=_with_default_provenance(metadata, temporal_kind="rule"),
+            metadata=_with_default_provenance(
+                metadata, temporal_kind="rule", author="system",
+                mechanism="skill_define", basis="asserted",
+            ),
+            source="system",
         )
         return {"rid": rid, "skill_id": skill_id, "stored": True}
 
@@ -1778,7 +1793,10 @@ class EmbeddedYantrikDBClient:
             memory_type="episodic",
             namespace=OUTCOME_NAMESPACE,
             domain="skill_outcome",
-            metadata=_with_default_provenance(metadata),
+            metadata=_with_default_provenance(
+                metadata, author="system", mechanism="skill_outcome", basis="asserted",
+            ),
+            source="system",
         )
         return {"rid": rid, "skill_id": skill_id, "recorded": True}
 

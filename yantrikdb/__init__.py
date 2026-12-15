@@ -3655,6 +3655,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                             clean,
                             namespace=namespace,
                             importance=_estimate_importance(clean),
+                            source="user",
+                            author="user",
+                            mechanism="user_turn",
+                            basis="asserted",
                             metadata={
                                 "session_id": snapshot_sid,
                                 "role": "user",
@@ -3863,6 +3867,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         c.text,
                         namespace=namespace,
                         importance=cfg.extraction_certainty,
+                        source=("user" if speaker == "user" else "system"),
+                        author=speaker,
+                        mechanism="extracted",
+                        basis=(
+                            "verification" if confirmed_by_user
+                            else ("asserted" if speaker == "user" else "inference")
+                        ),
                         metadata=meta,
                     )
                     # Through _note_write_result, not a bare "persisted": a keyed
@@ -4153,6 +4164,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     namespace=shared_ns,
                     importance=importance,
                     domain=args.get("domain"),
+                    source="system",
+                    author="assistant",
+                    basis="asserted",
                     metadata={
                         "session_id": self._session_id,
                         "source": f"agent:{self._agent_name()}",
@@ -6675,6 +6689,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         gist,
                         namespace=self._namespace,
                         importance=0.75,  # higher than baseline; this is a deliberate save
+                        source="system",
+                        author="system",
+                        mechanism="compression_summary",
+                        basis="inference",
                         metadata={
                             "session_id": self._session_id,
                             "source": "compression_summary",
@@ -7001,6 +7019,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
         session_id = self._session_id
         ledger = self._ledger
         child_uid = kwargs.get("child_message_uid")
+        # A delegated result is an inference *by default* — but only by
+        # default. If the caller knows the evidence basis (e.g. the child
+        # verified something), it wins; the mechanism must not overwrite it.
+        basis = str(kwargs.get("basis") or "inference").strip().lower()
+        if basis not in ("asserted", "verification", "inference"):
+            basis = "inference"
+
         metadata = {
             "source": "hermes_delegation",
             "session_id": session_id,
@@ -7047,6 +7072,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         importance=0.65,
                         domain="work",
                         memory_type="episodic",
+                        source="system",
+                        author="subagent",
+                        mechanism="hermes_delegation",
+                        basis=basis,
                         metadata={**metadata, **src_meta},
                     )
                     self._record_success()
@@ -7122,6 +7151,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     namespace=namespace,
                     importance=0.7,
                     domain=domain,
+                    source="system",
+                    author="assistant",
+                    mechanism="hermes_memory_md",
+                    basis="asserted",
                     metadata={
                         "source": "hermes_memory_md",
                         "target": target,

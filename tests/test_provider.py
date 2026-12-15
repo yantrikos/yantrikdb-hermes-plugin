@@ -3320,3 +3320,55 @@ class TestEngineWithoutGetMemory:
         assert p._failure_count == 0
         assert not p._breaker_open()
         p.shutdown()
+
+
+class TestAutomaticWritesCarryProvenance:
+    """Every automatic write declares an engine source; none lands as 'user'."""
+
+    def test_pre_compress_gist_is_system_inference(self, provider, mock_client):
+        messages = [
+            {"role": "user", "content": "investigate the deploy outage"},
+            {"role": "assistant", "content": "started kubectl logs..."},
+            {"role": "user", "content": "and the ingress?"},
+            {"role": "assistant", "content": "nginx returned 502, looking"},
+            {"role": "user", "content": "what's the fix?"},
+            {"role": "assistant", "content": "rolled back the upstream config"},
+        ] + [{"role": "user", "content": f"tail{i}"} for i in range(6)]
+        provider.on_pre_compress(messages)
+        gists = [
+            c for c in mock_client.remember.call_args_list
+            if (c.kwargs.get("metadata") or {}).get("pre_compression") is True
+        ]
+        assert len(gists) == 1
+        kw = gists[0].kwargs
+        assert kw["source"] == "system"
+        assert kw["author"] == "system"
+        assert kw["mechanism"] == "compression_summary"
+        assert kw["basis"] == "inference"
+
+    def test_memory_md_mirror_is_system_assistant(self, provider, mock_client):
+        provider.on_memory_write("add", "memory", "The build host is kestrel-7")
+        for _ in range(20):
+            if mock_client.remember.called:
+                break
+            time.sleep(0.05)
+        kw = mock_client.remember.call_args.kwargs
+        assert kw["source"] == "system"
+        assert kw["author"] == "assistant"
+        assert kw["mechanism"] == "hermes_memory_md"
+        assert kw["basis"] == "asserted"
+
+    def test_shared_brain_mirror_is_system_assistant(self, provider, mock_client):
+        provider._config.shared_brain_namespace = "yantrikdb:shared:household"
+        provider._config.agent_name = "coding-agent"
+        provider.handle_tool_call(
+            "yantrikdb_remember", {"text": "Pranab prefers tabs"},
+        )
+        shared_call = next(
+            c for c in mock_client.remember.call_args_list
+            if c.kwargs["namespace"] == "yantrikdb:shared:household"
+        )
+        kw = shared_call.kwargs
+        assert kw["source"] == "system"
+        assert kw["author"] == "assistant"
+        assert kw["basis"] == "asserted"
