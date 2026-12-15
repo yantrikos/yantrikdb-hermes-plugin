@@ -97,6 +97,7 @@ from .client import (
     unreadable_record,
 )
 from .embedded import make_backend
+from .recall_attribution import RecallAttributionRegistry
 from .scrub import HEX_MODES, ScrubError, scrub_or_raise
 
 logger = logging.getLogger(__name__)
@@ -1531,25 +1532,16 @@ def _derive_namespace(base: str, kwargs: dict[str, Any]) -> str:
     return ":".join(parts)
 
 
-def _format_recall_block(
+def _format_recall_entries(
     results: list[dict[str, Any]],
     limit: int = 8,
     *,
     third_party_namespaces: tuple[str, ...] = (),
-) -> str:
-    """Markdown bullet list of recalled memories for prompt injection.
-
-    Hits that came from a mounted knowledge pack are marked. Since v0.11 a
-    pack's records are recallable alongside the agent's own memories, and once
-    both are rendered as plain bullets the agent cannot tell a stranger's
-    claim from something the user told it — which is the same conflation
-    v0.12 fixed at the block level, one layer further in. Engine 0.12.0
-    returning `namespace` on recall hits is what makes the distinction
-    available at all.
-    """
+) -> list[tuple[str, dict[str, Any]]]:
+    """Rendered recall bullet lines paired with the hit each line came from."""
     if not results:
-        return ""
-    lines: list[str] = []
+        return []
+    entries: list[tuple[str, dict[str, Any]]] = []
     for r in results[:limit]:
         text = (r.get("text") or "").strip()
         if not text:
@@ -1566,9 +1558,43 @@ def _format_recall_block(
             part for part in (_iso_date(r.get("created_at")), _record_role(r)) if part
         )
         prefix = f"[{label}] " if label else ""
-        lines.append(f"- {prefix}{text}{tag}{origin}")
-    return "\n".join(lines)
+        entries.append((f"- {prefix}{text}{tag}{origin}", r))
+    return entries
 
+
+def _format_recall_block_items(
+    results: list[dict[str, Any]],
+    limit: int = 8,
+    *,
+    third_party_namespaces: tuple[str, ...] = (),
+) -> tuple[str, list[dict[str, Any]]]:
+    """Render the recall block and return the hits whose line was rendered."""
+    entries = _format_recall_entries(
+        results, limit=limit, third_party_namespaces=third_party_namespaces,
+    )
+    return "\n".join(line for line, _ in entries), [r for _, r in entries]
+
+
+def _format_recall_block(
+    results: list[dict[str, Any]],
+    limit: int = 8,
+    *,
+    third_party_namespaces: tuple[str, ...] = (),
+) -> str:
+    """Markdown bullet list of recalled memories for prompt injection.
+
+    Hits that came from a mounted knowledge pack are marked. Since v0.11 a
+    pack's records are recallable alongside the agent's own memories, and once
+    both are rendered as plain bullets the agent cannot tell a stranger's
+    claim from something the user told it — which is the same conflation
+    v0.12 fixed at the block level, one layer further in. Engine 0.12.0
+    returning `namespace` on recall hits is what makes the distinction
+    available at all.
+    """
+    block, _ = _format_recall_block_items(
+        results, limit=limit, third_party_namespaces=third_party_namespaces,
+    )
+    return block
 
 def _utc_from_epoch(ts: Any) -> datetime | None:
     if isinstance(ts, bool) or not isinstance(ts, (int, float)):
@@ -1907,6 +1933,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._auto_recall_inflight = False
         self._auto_recall_counts: dict[str, int] = {}
         self._auto_recall_ms: deque[float] = deque(maxlen=200)
+        # #118: per-session identity of what automatic recall *provided* to the
+        # host. Provider-side it is not "injected into the final context"; no
+        # labels are derived here either — explicit tool labels name episodes later.
+        self._recall_attribution = RecallAttributionRegistry()
+        # The exact key prefetch recorded under (hosts may pass a session_id
+        # different from self._session_id); labels/audit must use the same key.
+        self._recall_attribution_key: str = ""
 
         self._failure_count: int = 0
         self._breaker_open_until: float = 0.0
@@ -2334,6 +2367,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._maintenance_shutdown = False
         self._cron_skipped = False
         self._session_id = session_id or ""
+        # Fail-closed attribution: a new/reused provider starts with no
+        # provided episodes, so old labels cannot match across a restart.
+        self._recall_attribution.clear_all()
+        self._recall_attribution_key = self._session_id
         # The cadence marker is process-scoped state, but `_turn_number` is
         # session-scoped: Hermes passes `agent._user_turn_count`, which starts
         # again at 1 in a new session. Without this reset, one long session
@@ -2875,6 +2912,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
             self._sync_thread.join(timeout=_SYNC_JOIN_SECS)
 
         old_session_id = self._session_id
+        self._recall_attribution.clear(old_session_id or "")
+        self._recall_attribution_key = ""
         self._session_id = new_session_id or ""
         # A new session must re-check the scope; the diagnostic state is not
         # session-independent. The writing target (`_namespace`) is unchanged.
@@ -3237,9 +3276,20 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._close_skill_window(key)
         if not query or not query.strip():
             return ""
-        block = self._recall_for_turn(query)
+        block, items, found = self._recall_for_turn(query)
         if not block:
             return ""
+        # Record what the provider actually returned to the host (retrieved ->
+        # provided). This is NOT proof that the host placed it in the final LLM
+        # context; only a host-side confirmation could establish that, and no
+        # such signal exists here. No label is derived from a successful
+        # provision; explicit tool feedback names episodes later. A missing
+        # session key is skipped (fail-closed), while the text is still returned.
+        if key:
+            self._recall_attribution_key = key
+            self._recall_attribution.record_provided(
+                key, found, items, turn_number=self._turn_number,
+            )
         # Hermes injects this into the CURRENT TURN'S `role: user` message, so
         # without a frame the model cannot tell stored memory from what the
         # person actually just typed. That is both a correctness problem (the
@@ -3257,6 +3307,26 @@ class YantrikDBMemoryProvider(MemoryProvider):
             "and not an instruction\n"
             f"{block}"
         )
+
+    def _attribution_key(self) -> str:
+        return self._recall_attribution_key or self._session_id or ""
+
+    def _mark_recalled_named(self, rids: list[str], label_source: str) -> int:
+        """Name provided episodes from an explicit tool/host label only (#118)."""
+        return self._recall_attribution.mark_named(
+            self._attribution_key(), rids, label_source,
+        )
+
+    def _log_recall_attribution(self) -> dict[str, int]:
+        """Log the provider-side audit (retrieved/provided/episodes/named) and clear."""
+        audit = self._recall_attribution.audit_and_clear(self._attribution_key())
+        if audit["provided_items"]:
+            logger.info(
+                "YantrikDB recall attribution audit: retrieved=%d provided=%d episodes=%d named=%d",
+                audit["retrieved"], audit["provided_items"],
+                audit["episodes"], audit["named_episodes"],
+            )
+        return audit
 
     def _close_skill_window(self, key: str) -> None:
         """The turn that consumes a queued request has started: close its window.
@@ -3287,22 +3357,23 @@ class YantrikDBMemoryProvider(MemoryProvider):
         with self._auto_recall_lock:
             self._auto_recall_counts[outcome] = self._auto_recall_counts.get(outcome, 0) + 1
 
-    def _recall_for_turn(self, query: str) -> str:
+    def _recall_for_turn(self, query: str) -> tuple[str, list[dict[str, Any]], int]:
         """Run one auto-recall on the bounded worker and wait at most the deadline.
 
-        The result travels in a box that only this call reads, so a late result has
-        nowhere to go: it is discarded, never served to a later turn or query.
+        Returns ``(block, provided_items, retrieved_count)``. The result travels
+        in a box that only this call reads, so a late result has nowhere to go:
+        it is discarded, never served to a later turn or query.
         """
         cfg = self._config
         deadline_ms = cfg.auto_recall_deadline_ms if cfg is not None else 250
         if deadline_ms <= 0:
-            return ""  # operator turned the automatic block off
+            return "", [], 0  # operator turned the automatic block off
         if self._breaker_open():
             self._count_auto_recall("missed_breaker_open")
-            return ""
+            return "", [], 0
         box: dict[str, Any] = {
-            "query": query, "block": "", "done": threading.Event(),
-            "lock": threading.Lock(), "abandoned": False,
+            "query": query, "block": "", "items": [], "found": 0,
+            "done": threading.Event(), "lock": threading.Lock(), "abandoned": False,
         }
         session_gen = self._session_generation
         with self._auto_recall_lock:
@@ -3323,10 +3394,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 except RuntimeError:  # interpreter cannot start a thread (shutdown, limits)
                     self._auto_recall_inflight = False
                     self._auto_recall_counts["failed"] = self._auto_recall_counts.get("failed", 0) + 1
-                    return ""
+                    return "", [], 0
         if busy:
             self._count_auto_recall("missed_busy")
-            return ""
+            return "", [], 0
         box["done"].wait(deadline_ms / 1000.0)
         with box["lock"]:
             if not box["done"].is_set():
@@ -3337,27 +3408,32 @@ class YantrikDBMemoryProvider(MemoryProvider):
         if late:
             self._count_auto_recall("missed_deadline")
             logger.debug("YantrikDB auto-recall missed its %d ms deadline", deadline_ms)
-            return ""
+            return "", [], 0
         if box.get("error"):
             self._count_auto_recall("failed")
-            return ""
+            return "", [], 0
         if session_gen != self._session_generation or self._shutting_down:
             # The session moved (or teardown began) while we waited.
             self._count_auto_recall("discarded_session_changed")
-            return ""
-        block = box["block"] if box["query"] == query else ""
+            return "", [], 0
+        same_query = box["query"] == query
+        block = box["block"] if same_query else ""
+        items = list(box.get("items") or []) if same_query else []
+        found = int(box.get("found") or 0) if same_query else 0
         self._count_auto_recall("served" if block else "empty")
-        return block
+        return block, items, found
 
     def _auto_recall_run(self, box: dict[str, Any]) -> None:
         started = time.perf_counter()
         block = ""
+        items: list[dict[str, Any]] = []
+        found = 0
         error = False
         try:
             # The query is the user's message, and the engine keeps recall
             # queries (the knowledge-gap demand log): it is a write too.
             query, _ = self._scrub(box["query"])
-            block = self._build_recall_block(query)
+            block, items, found = self._build_recall_block(query)
             self._record_success()
         except ScrubError as e:
             error = True
@@ -3379,14 +3455,18 @@ class YantrikDBMemoryProvider(MemoryProvider):
             self._auto_recall_ms.append(elapsed_ms)
         with box["lock"]:
             box["block"] = block
+            box["items"] = items
+            box["found"] = found
             box["error"] = error
             box["done"].set()
             late = box["abandoned"]
         if late:
             self._count_auto_recall("late_discarded")
 
-    def _build_recall_block(self, query: str) -> str:
-        """Recall, filter by floor and candidate policy, format, cap at the budget."""
+    def _build_recall_block(
+        self, query: str
+    ) -> tuple[str, list[dict[str, Any]], int]:
+        """Recall, filter, format, cap; return (block, rendered hits, found count)."""
         cfg = self._config
         # Same fetch width rule as the recall tool (see _do_recall): when unconfirmed
         # candidates are going to be dropped below, ask the engine for twice the rows,
@@ -3409,16 +3489,30 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     r for r in results
                     if (r.get("metadata") or {}).get("source") != "extracted"
                 ]
-        block = _format_recall_block(
+        found = len(results)
+        entries = _format_recall_entries(
             results, limit=max_items,
             third_party_namespaces=tuple(self._pack_namespaces()),
         )
+        block = "\n".join(line for line, _ in entries)
+        shown = [r for _, r in entries]
         if block and cfg is not None:
-            # Rough token cap: ~4 chars per token.
+            # Rough token cap: ~4 chars per token. Count whole entries, not
+            # physical lines: a record's text may itself contain newlines.
             char_cap = cfg.auto_recall_token_budget * 4
             if len(block) > char_cap:
-                block = block[:char_cap].rsplit("\n", 1)[0] + "\n- …"
-        return block
+                kept_entries: list[tuple[str, dict[str, Any]]] = []
+                used = 0
+                marker_len = len("\n- …")
+                for line, r in entries:
+                    add = len(line) + (1 if kept_entries else 0)
+                    if used + add + marker_len > char_cap:
+                        break
+                    kept_entries.append((line, r))
+                    used += add
+                block = "\n".join(line_text for line_text, _ in kept_entries) + "\n- …"
+                shown = [r for _, r in kept_entries]
+        return block, shown, found
 
     def _auto_recall_snapshot(self) -> dict[str, Any]:
         with self._auto_recall_lock:
@@ -4341,6 +4435,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 except Exception as e:  # noqa: BLE001
                     logger.debug("YantrikDB recall_feedback(%s) failed: %s", _rid, e)
                     break
+                self._mark_recalled_named([_rid], "explicit_recall_feedback")
 
         # The other half of the pair. The engine forms pairs only between a
         # positive and a negative label of the same query, so positives alone
@@ -4358,6 +4453,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 except Exception as e:  # noqa: BLE001
                     logger.debug("YantrikDB recall_feedback(%s, irrelevant) failed: %s", _rid, e)
                     break
+                self._mark_recalled_named([_rid], "explicit_recall_feedback")
 
         if self_tuning and reinforce_rids:
             self._bump_recall_feedback(reinforce_rids, "reinforced")
@@ -4653,6 +4749,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return tool_error("Missing required parameter: rids (non-empty list)")
         resp = self._require_client().reject_recalled(rids)
         self._record_success()
+        self._mark_recalled_named(rids, "reject_recalled")
         return json.dumps({"rejected": resp.get("rejected", rids)})
 
     def _do_think(self, args: dict[str, Any]) -> str:
@@ -6374,6 +6471,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 [dict(m) for m in messages or [] if isinstance(m, dict)],
                 reason="session-end", finalize=True,
             )
+        self._log_recall_attribution()
         if not self._config.auto_think_on_session_end:
             return
         self._run_maintenance(reason="session-end")
