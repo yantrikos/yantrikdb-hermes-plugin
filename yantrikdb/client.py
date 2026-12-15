@@ -279,9 +279,10 @@ class YantrikDBConfig:
     #   "off"          — nothing is captured from turns.
     #   "user" (default) — the user turn goes to the main store, exactly as
     #       before the ledger existed. The ledger is never opened.
-    #   "conversation" — every user and assistant message goes to the LEDGER,
-    #       a separate store file (``ledger_path``); the main store stops
-    #       collecting raw user turns. Tool results are skipped (counted).
+    #   "conversation" — every user and assistant message also goes to the
+    #       LEDGER, a separate store file (``ledger_path``); the main store
+    #       still gets the user turn, as at "user" (0.35.1). Tool results are
+    #       skipped (counted).
     #   "full"         — as "conversation", plus the scrubbed, clipped tool
     #       output.
     #

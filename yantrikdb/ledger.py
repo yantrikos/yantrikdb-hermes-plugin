@@ -12,7 +12,7 @@ Levels:
 
     off           nothing is captured automatically
     user          main store, user turns (today); the ledger is never opened
-    conversation  ledger: user and assistant messages; tool results are skipped
+    conversation  as user, plus the ledger: user and assistant messages; tool results are skipped
                   (counted) until receipts and mentions (#164) land
     full          ledger: as conversation, plus the scrubbed, clipped tool output
 

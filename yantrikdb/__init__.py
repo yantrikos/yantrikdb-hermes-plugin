@@ -2303,10 +2303,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 "description": (
                     "How much of each conversation is kept automatically: 'off'; "
                     "'user' (default: the user turn goes to the main store, as "
-                    "before); 'conversation' (every user and assistant message goes "
-                    "to a separate ledger store, and the main store stops collecting "
-                    "raw user turns); 'full' (also the scrubbed, clipped tool "
-                    "output). Embedded mode only; HTTP mode behaves as 'user'."
+                    "before); 'conversation' (also every user and assistant message "
+                    "in a separate ledger store; the main store still gets the user "
+                    "turn); 'full' (also the scrubbed, clipped tool output). "
+                    "Embedded mode only; HTTP mode behaves as 'user'."
                 ),
                 "default": "user",
                 "env_var": "YANTRIKDB_CAPTURE",
@@ -3934,8 +3934,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     self._bind_source(ledger, client, rid, ns, snapshot_sid, user_src)
 
             # 1. Existing whole-message store of the user turn, at every capture level
-            # but `off`. The automatic recall block and the plain recall tool read the
-            # main store only; the ledger is read by evidence packs. Moving the turn to
+            # but `off`. The plain recall tool reads the main store only; the ledger is
+            # read by evidence packs and by the automatic block's assistant-reply
+            # fallback (assistant turns only, on a recall cue). Moving the turn to
             # the ledger alone (0.35.0) left both paths empty at capture=conversation
             # on the bake-off harness (0/100 against 84/100 at capture=user). With a
             # ledger, the stored turn points at its ledger record (#162).

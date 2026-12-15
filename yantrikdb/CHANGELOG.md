@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Engine 0.30.x is admitted.** The engine range is now
+  `>=0.12.1,!=0.15.0,!=0.15.1,!=0.15.2,<0.31.0` (`pyproject.toml`, both
+  `plugin.yaml` manifests, CI, README badge). Engine 0.30.0 keeps the store
+  schema at v56, so rolling the engine back to 0.29.x works. Checked: the full
+  suite on 0.30.0 (2092 passed, as on 0.29.0), and the bake-off replay below
+  on 0.30.0 at `capture=user` and `capture=conversation`, identical to 0.29.0
+  on every question (0 paired changes on any line).
+
 ### Changed — the recall tool's rerank is 2-8x faster at the same quality
 
 - **A small cross-encoder now reads the whole pool, and the full one reads its
@@ -70,20 +80,45 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   `auto_recall.assistant_fallback` (`fired`, `skipped_no_cue`,
   `skipped_deadline`, `empty`, and `skipped_busy` / `skipped_budget` / `failed`
   when they occur).
-  The trigger is a phrase match tuned on LongMemEval's wording; it does not fire on
-  identifier questions ("which commit merged PR 412"). Without it, evidence stated
-  only by the assistant could not reach the block: on 100 public LongMemEval-S
-  questions through the external bake-off's replay harness, the block held the
-  answer turn for 2 of the 12 questions whose evidence is an assistant reply. With
-  the section, at `capture=conversation`, 11 of 12 (9 gained, 0 lost against
-  0.35.1 at the same level); the other 88 questions are unchanged (0 gained, 0
-  lost, turn and session level), and it fired on 12 of 100 questions, all of them
-  assistant-evidence questions. Cost: when it fires, the ledger read adds about
-  25–75 ms on a 4-core host (most of it the first read after the ledger opens), so
-  the automatic recall's p95 there went from 71 to 115 ms (a fresh process per
-  question); no block missed the 250 ms deadline. At `capture=user` nothing
-  changes: no ledger is read and the block is byte for byte the same. No new
-  settings and no change to the recall tool.
+- **When it fires.** Only at `capture=conversation` or `full`, in embedded mode
+  (HTTP mode has no ledger), and only when the user's message matches the
+  recall phrases. The phrase list was written after reading LongMemEval's
+  assistant-evidence questions and fits that wording; it does not fire on
+  identifier questions ("which commit merged PR 412"). At the default
+  `capture=user` nothing changes: no ledger is read and the block is the same.
+- **The recall tool does not read the ledger.** `yantrikdb_recall` without
+  `context` returns the same hits as before at every capture level; only the
+  automatic block gains the section. A host that appends the tool result to the
+  automatic block (as the bake-off's `+tool` reader does) sees the section
+  through the block.
+- **Measured** on the external bake-off's replay harness (roborick/hermes-vault-memory
+  `bakeoff/replay.py`, unmodified; LLM-free evidence presence: an answer-bearing
+  turn counts as found when ~56+ of its characters that occur nowhere else in the
+  haystack appear in what the reader receives), 100 public LongMemEval-S
+  questions, a fresh store per question, engine 0.29.0, against 0.35.1 at the
+  same capture level:
+  - assistant-evidence questions (12): automatic block 2 -> 11 found (9 gained,
+    0 lost, p = 0.004); the other 88: no change on any line; fired on 12 of 100,
+    all of them assistant-evidence questions; block + tool, all 100: 85 -> 95
+    any evidence turn, 82 -> 92 every evidence turn (one of the 10 gains is
+    run-to-run noise in the tool's hits, seen between 0.35.1 runs too).
+  - held out (the 44 assistant-evidence questions of LongMemEval-S that are not
+    in the 100, so not read when the phrases were written): 3 -> 36 of 43
+    (33 gained, 0 lost, p = 2e-10); fired on 40 of 44.
+  - the recall tool alone: unchanged (2 of 12; 3 of 43 held out).
+- **Cost.** The section adds 431-600 characters when it fires. The ledger read
+  runs beside the main recall, so the automatic recall's time (a fresh process
+  per question, 4-core host, 300 asks per arm) went from p50 24.5 / p95 49.3 ms
+  to p50 24.8 / p95 56.7 ms (+7 ms p95, paired bootstrap 95% CI +2 to +22); on
+  the turns where it fires, p95 is 113 ms. No block missed the 250 ms deadline.
+  No new settings.
+
+### Fixed
+
+- **The `capture` descriptions said the main store stops collecting the user
+  turn at `conversation` and `full`.** That stopped being true in 0.35.1: the
+  main store gets the user turn at every level but `off`. The settings schema,
+  the README table and the code comments now say so.
 
 ## [0.35.1] — 2026-12-14 — capture=conversation keeps the user turn in the main store
 
