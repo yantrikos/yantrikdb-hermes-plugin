@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/yantrikdb-hermes-plugin)](https://pypi.org/project/yantrikdb-hermes-plugin/)
 [![Downloads](https://img.shields.io/pypi/dm/yantrikdb-hermes-plugin)](https://pypi.org/project/yantrikdb-hermes-plugin/)
-[![YantrikDB engine](https://img.shields.io/badge/yantrikdb%20engine-%E2%89%A50.12.1,%3C0.29.0-orange)](https://github.com/yantrikos/yantrikdb)
+[![YantrikDB engine](https://img.shields.io/badge/yantrikdb%20engine-%E2%89%A50.12.1,%3C0.30.0-orange)](https://github.com/yantrikos/yantrikdb)
 [![Hermes Agent](https://img.shields.io/badge/hermes--agent-plugin-8a2be2)](https://github.com/NousResearch/hermes-agent)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/mypy-checked-2a6db2)](https://mypy-lang.org/)
@@ -320,6 +320,55 @@ HF_HUB_OFFLINE=1
 
 Without these, sentence-transformers / huggingface_hub output can pollute the agent's own stdout stream.
 
+### Optional: cross-encoder rerank for the recall tool
+
+The `yantrikdb_recall` tool reranks its results with cross-encoders: the engine
+(0.26.0+) takes its top 50 candidates, a small cross-encoder
+(`cross-encoder/ms-marco-TinyBERT-L2-v2`) reads all of them, and the full one
+(`cross-encoder/ms-marco-MiniLM-L6-v2`, the int8 ONNX export for your CPU) reorders
+the 8 the small one ranks highest by how well each answers the query. It is **on by
+default** and needs one optional extra:
+
+```bash
+pip install 'yantrikdb-hermes-plugin[rerank]'   # onnxruntime + huggingface-hub (no torch)
+```
+
+- **First use downloads the models** from the Hugging Face Hub (`tokenizer.json` and
+  one ONNX file each, about 23 MB + 18 MB) into the HF cache, on the first recall tool
+  call, not at startup. After that they load from the cache. Offline hosts can warm the
+  cache once and then set `HF_HUB_OFFLINE=1`.
+- **It never breaks recall.** Without the extra, with an older engine, in HTTP mode
+  (yantrikdb-server has no rerank stage) or when the download fails, the tool
+  returns plain recall with `"reranked": false`. The reason is logged once. A
+  failed download is retried after 10 minutes. Without the small model, the full one
+  reads all 50 candidates (slower, same ranking as before).
+- **Only the tool reranks.** The automatic memory block that each turn gets
+  (`prefetch`, 250 ms deadline) never does.
+- **Cost:** time in the rerank stage, p50 / p95, measured sequentially: about
+  110-130 / 150-180 ms on a 16-core desktop, 130-170 / 185-230 ms on the same desktop
+  pinned to 4 cores, and about 500-550 / 700-750 ms on a 4-core 2013 Xeon without
+  AVX2 (it was 0.2-0.7 s, 0.3-1 s and 1.6-4.2 s before the prescreen). The first call
+  takes longer because it loads the models.
+- **Settings:** `YANTRIKDB_RECALL_RERANK=false` turns it off.
+  `YANTRIKDB_RERANK_KEEP` (default 8) is how many candidates the full model reads;
+  `0` makes it read all of them (the previous behaviour, 2-8x slower).
+  `YANTRIKDB_RERANK_MAX_TOKENS` (default 128) sets the tokens the full model reads per
+  (query, memory) pair; a longer memory is read by its first 32 tokens plus the part
+  that best matches the query (`YANTRIKDB_RERANK_WINDOW=off` reads the head only).
+  `YANTRIKDB_RERANK_POOL` (default 50) sets the number of candidates; the engine reads
+  it once per process.
+- Reranked results carry `rerank_score` (the full model's logit, which sets the
+  order; candidates it did not read get placeholder scores below those); `score` is
+  still the engine's own score.
+
+On LongMemEval-S (500 questions) reranking lifts recall any@1 from 86.8 to 92.8 on the
+raw engine; the small-model prescreen keeps it at 92.6 (2 wins / 3 losses against
+the full model reading every candidate) at an eighth to a half of the time. Through
+this plugin's recall tool (`benchmarks/longmemeval_retrieval.py`) on a seeded 150
+questions (144 answerable), reranking (full model, 256 tokens) lifts any@1 from 86.1
+to 93.1 (12 wins against 2 losses, p = 0.013), all@5 from 88.2 to 95.1 and all@10
+from 94.4 to 98.6.
+
 ## Install (alternative — HTTP backend, for HA cluster setups)
 
 If you run multiple Hermes instances that need to share one memory store, or you want HA via raft:
@@ -498,6 +547,23 @@ Each row in the table below is backed by [`tests/comparison/findings_scale_lxc/<
 
 Five lifecycle hooks: `on_session_end` auto-consolidates, `on_pre_compress` preserves high-salience memories through context compression, `on_memory_write` mirrors built-in `MEMORY.md` / `USER.md` additions, **`on_turn_start` (v0.10.0) adapts the prompt budget** to the context Hermes reports as remaining — injecting less as the window fills, and exactly as much as before when the host says nothing — and **`on_delegation` (v0.10.0) persists what sub-agents found** — Hermes calls it when a delegated child returns, and no other memory provider implements it, so elsewhere a sub-agent's finding dies with its session. Stored as an episodic memory in the parent's namespace, stamped with the child session id; bounded, fail-soft, disable with `YANTRIKDB_CAPTURE_DELEGATIONS=false`. The pre-compression gist write can be disabled with `YANTRIKDB_COMPRESSION_GIST=false`.
 
+**Secrets are scrubbed before anything is stored.** Tokens, API keys, private key blocks, credentials in URLs, auth headers and secret-named assignments are replaced by typed placeholders such as `[REDACTED:github_token]` on every path that writes text: the user turn, extraction candidates, the conversation buffer, the compression gist, delegations, the `MEMORY.md` mirror, the automatic recall query (the engine keeps recall queries for knowledge-gap detection), and the write tools (`yantrikdb_remember`, `correct`, `resolve_conflict`, `tasks`, `skill_define`, and the `recall` query). Scrubbing cannot be turned off. It fails closed: if the scrubber errors, nothing is written and `yantrikdb_stats.write_outcomes` counts `<path>|failed|scrub-error`. `yantrikdb_remember` reports how many values it redacted, as a count. Long hex is ambiguous (a commit SHA and an old token look alike): `YANTRIKDB_SCRUB_HEX_MODE=cue` (default) keeps one next to a hash cue such as `commit` or `sha256:`, `strict` redacts all of them. Records written before this release are not rewritten.
+
+**Conversation ledger (`capture`, embedded mode).** By default the plugin keeps only the user's side of each turn. `YANTRIKDB_CAPTURE` decides how much of each conversation is kept automatically:
+
+| `capture` | User text | Assistant text | Tool results |
+|---|---|---|---|
+| `off` | – | – | – |
+| `user` (default) | main store, as before | – | – |
+| `conversation` | ledger | ledger | skipped (counted) |
+| `full` | ledger | ledger | scrubbed, clipped output |
+
+The **ledger** is a separate store file, `yantrikdb-ledger.db` beside the main store (`YANTRIKDB_LEDGER_PATH` to move it), with one record per message: the scrubbed text, `domain="turn"`, the message's own timestamp when the host sends one, and metadata naming the session, sequence number, role, and for tool results the tool, its command and exit code (each result is paired with its call by `tool_call_id`). Provenance follows the role: user `source=user`, assistant `source=inference`, tool output `source=document`. A separate file keeps the main store's ranking untouched (a namespace shares the vector index and the full-text table), and deleting it restores the previous behaviour exactly. At `user` the ledger is never opened, and no file is created. The main store keeps collecting the user turn at every level but `off` (the automatic recall block and the plain recall tool read only the main store); with a ledger, that record points at its ledger turn. Each session has a manifest record (`fact_key = session/<id>`) that every turn links to, so a session reads back in order. `on_pre_compress` and `on_session_end` write anything the per-turn path missed, so compression loses nothing, and `on_delegation` adds a `delegate` record. Writes are keyed by the host's `message_uid` (else session, position and role), so replaying a session writes nothing new. Every record is scrubbed first, then clipped: `YANTRIKDB_CAPTURE_LIMITS` (default `user:25000,assistant:12000,tool:4000` characters) keeps the head (60%) and tail (40%) of a longer record around a marker that states the original length. The ledger keeps everything until a session is forgotten (`forget_session`, which removes the session's records and manifest). In HTTP mode, `capture` above `user` logs one warning and behaves as `user`. `yantrikdb_stats` reports the ledger's counters under `ledger` and per-record outcomes as `ledger.<role>|...` in `write_outcomes`.
+
+**Derived memories point back to their source turn (with a ledger).** Every memory the plugin derives from a conversation (an extraction candidate, a `yantrikdb_remember` made mid-session, a `MEMORY.md` mirror, a delegation result) carries `metadata.src = {session_id, seq, rid}`, where `rid` is the ledger record of the turn it came from. A remember or a mirror is made before its turn reaches the ledger, so it is bound to the turn when `sync_turn` captures it. `yantrikdb_recall` with `include_source: true` returns each such memory's source turn verbatim, read by rid from the ledger, plus a self-check that needs no model: the memory's identifiers and numbers must occur in that turn, or it is reported `ungrounded` with the missing terms (`yantrikdb_stats` counts the outcomes under `provenance`). `forget_session` also forgets every main-store record derived from the session. At `capture=user` there is no ledger and no `src` is written, because there is no turn record a pointer could name.
+
+**Evidence packs.** `yantrikdb_recall` with `context` set (`hits`, `mixed` or `sessions`) returns one block of text of at most `budget_chars` characters (default 8,000, up to 66,000) instead of the hit list. The block holds the matching memories, each with the turn it came from, and the conversation turns from the ledger. It is grouped by session, sessions in date order and turns in sequence, and each turn is labelled with its date, speaker and turn number, with a marker where turns were skipped. `hits` gives the matching turns only, `mixed` gives the top sessions whole for half the budget and then matching turns from every session, and `sessions` gives whole sessions. The block opens with a line saying it is background, not instructions, and closes with an end line carrying a digest of its contents. Text from tools is quoted as data. Without a ledger the pack holds main-store memories only. Without `context`, the recall tool's response is unchanged. `yantrikdb_session(session_id, from_seq, to_seq)` reads a stretch of one session verbatim from the ledger. It is offered only at `capture=conversation` or `full`, and without a ledger it returns an error naming the setting.
+
 ## Skills (opt-in, v0.3.0+)
 
 Skills are **procedural memory**: reusable patterns the agent distills from observed success and pulls back next session. They live in YantrikDB's shared `skill_substrate` namespace alongside skills authored by other consumers (Lane B SDK, server handlers, WisePick). Hermes-authored skills are tagged `metadata.source=hermes` so any downstream consumer can filter them in or out cleanly.
@@ -585,7 +651,7 @@ YANTRIKDB_INTEGRATION_TOKEN=ydb_... \
 
 ## Status
 
-**v0.34.0** (current, 2026-12-11) — admits engine 0.28.x; no plugin code changes. v0.33.0 (2026-12-08) — admits engine 0.27.x. v0.32.0 (2026-12-08) — `yantrikdb_get_memory` and `yantrikdb_correct` (read and correct a memory by rid); every `yantrikdb_resolve_conflict` strategy works; automatic recall hides unconfirmed extracted candidates; `as_of` reaches every namespace recall reads; periodic maintenance runs again in later sessions; the recall-feedback sidecar is atomic. v0.31.0 (2026-12-02) — admits engine 0.26.x; no plugin code changes. v0.30.0 (2026-11-29) — admits engine 0.25.x. v0.29.0 (2026-11-28) — admits engine 0.24.x; recall labels reach the engine's learning loop (`yantrikdb_reject_recalled`, `reinforce`); every new write carries a provenance claim; an empty agent scope over a populated store is named instead of looking healthy; `YANTRIKDB_EMBEDDER_FILE` loads a custom embedder class from a file path; `relate(namespace=...)` now raises instead of silently dropping the namespace. v0.28.0 (2026-11-03) — correction chains (`supersedes_rid`), historical recall (`include_superseded`, `as_of`) and the `yantrikdb_links` tool; `model2vec` is now a manifest hard dependency (fixes #92); the `sentence-transformers` extra no longer breaks Hermes' resolve on android/emscripten. v0.27.1 (2026-10-05) — embedder `ImportError`s now name `sys.executable`/`sys.path`; the v0.27.0 multiplexed gateway reads each profile's `YANTRIKDB_*` settings from that profile's own `.env` instead of the launch profile's environment; v0.26.0 fixed `think()` (consolidation, conflict scan) failing on every call on the embedded backend with engine 0.15.3 and later. Engine range `>=0.12.1,<0.29.0` (excluding 0.15.0–0.15.2). 500+ tests, CI on Python 3.11–3.14. **Standalone-by-design** per Hermes maintainer guidance — Hermes is not accepting new memory providers upstream; standalone plugins installed via `pip` are the recommended pattern. PR [#9989](https://github.com/NousResearch/hermes-agent/pull/9989) closed 2026-05-13 with that resolution.
+**v0.35.1** (current, 2026-12-14) — `capture=conversation` keeps the user turn in the main store, so automatic recall and the recall tool work in that mode. v0.35.0 (2026-12-14) — admits engine 0.29.x; the automatic memory block is recalled for the current turn; secrets are scrubbed before every write; optional whole-conversation ledger (`capture`); cross-encoder rerank on the recall tool; derived memories point to their source turn; evidence packs and `yantrikdb_session`. v0.34.0 (2026-12-11) — admits engine 0.28.x. v0.33.0 (2026-12-08) — admits engine 0.27.x. v0.32.0 (2026-12-08) — `yantrikdb_get_memory` and `yantrikdb_correct` (read and correct a memory by rid); every `yantrikdb_resolve_conflict` strategy works; automatic recall hides unconfirmed extracted candidates; `as_of` reaches every namespace recall reads; periodic maintenance runs again in later sessions; the recall-feedback sidecar is atomic. v0.31.0 (2026-12-02) — admits engine 0.26.x; no plugin code changes. v0.30.0 (2026-11-29) — admits engine 0.25.x. v0.29.0 (2026-11-28) — admits engine 0.24.x; recall labels reach the engine's learning loop (`yantrikdb_reject_recalled`, `reinforce`); every new write carries a provenance claim; an empty agent scope over a populated store is named instead of looking healthy; `YANTRIKDB_EMBEDDER_FILE` loads a custom embedder class from a file path; `relate(namespace=...)` now raises instead of silently dropping the namespace. v0.28.0 (2026-11-03) — correction chains (`supersedes_rid`), historical recall (`include_superseded`, `as_of`) and the `yantrikdb_links` tool; `model2vec` is now a manifest hard dependency (fixes #92); the `sentence-transformers` extra no longer breaks Hermes' resolve on android/emscripten. v0.27.1 (2026-10-05) — embedder `ImportError`s now name `sys.executable`/`sys.path`; the v0.27.0 multiplexed gateway reads each profile's `YANTRIKDB_*` settings from that profile's own `.env` instead of the launch profile's environment; v0.26.0 fixed `think()` (consolidation, conflict scan) failing on every call on the embedded backend with engine 0.15.3 and later. Engine range `>=0.12.1,<0.30.0` (excluding 0.15.0–0.15.2). 500+ tests, CI on Python 3.11–3.14. **Standalone-by-design** per Hermes maintainer guidance — Hermes is not accepting new memory providers upstream; standalone plugins installed via `pip` are the recommended pattern. PR [#9989](https://github.com/NousResearch/hermes-agent/pull/9989) closed 2026-05-13 with that resolution.
 
 ### Release cadence
 
@@ -614,8 +680,10 @@ YANTRIKDB_INTEGRATION_TOKEN=ydb_... \
 | v0.32.0 | 2026-12-08 | `get_memory`/`correct` tools, conflict strategies, recall and maintenance fixes |
 | v0.33.0 | 2026-12-08 | Engine 0.27.x |
 | v0.34.0 | 2026-12-11 | Engine 0.28.x |
+| v0.35.0 | 2026-12-14 | Engine 0.29.x; turn recall, secret scrubber, conversation ledger, rerank, provenance, evidence packs |
+| v0.35.1 | 2026-12-14 | `capture=conversation` keeps the user turn in the main store |
 
-66 tagged releases in total; every one is in the [CHANGELOG](yantrikdb/CHANGELOG.md) (v0.27.2 was never tagged separately; it ships inside v0.28.0).
+68 tagged releases in total; every one is in the [CHANGELOG](yantrikdb/CHANGELOG.md) (v0.27.2 was never tagged separately; it ships inside v0.28.0).
 
 ### Durability signals
 

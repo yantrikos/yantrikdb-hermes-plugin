@@ -4,6 +4,11 @@ Each test attacks the correction rather than the original bug: a permanent engin
 error that must not be retried, the lock's coverage of the whole cycle, per-stage
 write guards, a bounded teardown, the worker cap, and whether memory and skills are
 really taken from the same request under the host's hook order.
+
+#163: `queue_prefetch()` no longer recalls (the memory block is recalled by `prefetch()`
+for its own query), so the tests that held a queued worker open by blocking `recall`
+now block `skill_search`, the call the queued worker still makes. Those tests and the
+one that read the look-ahead memory block say so where they changed.
 """
 from __future__ import annotations
 
@@ -32,6 +37,9 @@ class Client(MagicMock):
         self.recall_gate = threading.Event()
         self.recall_gate.set()
         self.recall_entered = threading.Event()
+        self.skill_gate = threading.Event()
+        self.skill_gate.set()
+        self.skill_entered = threading.Event()
 
     def recall(self, query, *, namespace=None, top_k=None, domain=None):
         self.recall_entered.set()
@@ -41,6 +49,8 @@ class Client(MagicMock):
                              "created_at": time.time(), "metadata": {"source": "hermes"}}]}
 
     def skill_search(self, query, top_k=None):
+        self.skill_entered.set()
+        self.skill_gate.wait(10)
         return {"skills": [{"skill_id": f"skill-{query}", "skill_type": "procedure",
                             "score": 0.9, "body": "b"}]}
 
@@ -171,17 +181,20 @@ def test_sync_stage_guard_drops_later_stages_after_teardown(make):
 
 
 def test_prefetch_workers_are_bounded_without_queueing(make):
+    # #163: the queued worker is held open in skill_search (before: in recall).
     p, c = make()
-    c.recall_gate.clear()
+    p._config.auto_skill_attach = True
+    p._config.skills_enabled = True
+    c.skill_gate.clear()
     for q in ("q1", "q2"):
         p.queue_prefetch(q, session_id="S1")
-        c.recall_entered.wait(5)
-        c.recall_entered.clear()
+        assert c.skill_entered.wait(5)
+        c.skill_entered.clear()
     live = {w for w in p._prefetch_workers if w.is_alive()}
     assert len(live) == 2
     p.queue_prefetch("q3", session_id="S1")   # at capacity: skipped, not queued
     assert len({w for w in p._prefetch_workers if w.is_alive()}) == 2
-    c.recall_gate.set()
+    c.skill_gate.set()
 
 
 def test_memory_and_skills_come_from_the_same_request(make):
@@ -197,7 +210,11 @@ def test_memory_and_skills_come_from_the_same_request(make):
     skills_block = p._format_auto_skill_block()
     assert "skill-qSame" in skills_block
     assert entry["request"] == request        # same record, same request id
-    assert "memory about qSame" in p.prefetch("qSame+1", session_id="S1")
+    # #163: the memory block is for the serving turn's own query (before: the queued
+    # "memory about qSame" was asserted here).
+    served = p.prefetch("qSame+1", session_id="S1")
+    assert "memory about qSame+1" in served
+    assert "memory about qSame " not in served
 
 
 def test_guard_is_checked_before_each_write_inside_a_stage(make):
@@ -224,9 +241,14 @@ def test_guard_is_checked_before_each_write_inside_a_stage(make):
 
 
 def test_worker_cap_holds_under_concurrent_queue_calls(make):
-    """Capacity check, registration and creation must be one critical section."""
+    """Capacity check, registration and creation must be one critical section.
+
+    #163: workers are held open in skill_search; blocking recall (as before) no longer
+    holds a queued worker, and the test would pass without exercising the cap."""
     p, c = make()
-    c.recall_gate.clear()
+    p._config.auto_skill_attach = True
+    p._config.skills_enabled = True
+    c.skill_gate.clear()
     barrier = threading.Barrier(4)
 
     def caller(i):
@@ -240,7 +262,8 @@ def test_worker_cap_holds_under_concurrent_queue_calls(make):
         t.join(10)
     live = [t for t in threading.enumerate() if t.name == "yantrikdb-prefetch"]
     assert len(live) <= 2, f"{len(live)} real worker threads started despite the cap"
-    c.recall_gate.set()
+    assert len(live) >= 1                     # the gate really held workers open
+    c.skill_gate.set()
 
 
 def test_no_drain_or_gap_tasks_once_a_teardown_has_begun(make, monkeypatch):
@@ -343,15 +366,21 @@ def test_reinitialize_after_shutdown_resumes_writes_and_maintenance(make, provid
 
 
 def test_session_switch_does_not_wait_for_prefetch(make):
+    """#163: the queued worker is held in skill_search (before: recall). S2 now gets a
+    block recalled for its own query (before: ""); nothing from S1's request reaches it."""
     p, c = make()
-    c.recall_gate.clear()
+    p._config.auto_skill_attach = True
+    p._config.skills_enabled = True
+    c.skill_gate.clear()
     p.queue_prefetch("slow", session_id="S1")
-    assert c.recall_entered.wait(2)
+    assert c.skill_entered.wait(2)
     try:
         start = time.monotonic()
         p.on_session_switch("S2")
         assert time.monotonic() - start < 0.5
     finally:
-        c.recall_gate.set()
+        c.skill_gate.set()
         p._prefetch_thread.join(5)
-    assert p.prefetch("slow", session_id="S2") == ""
+    assert "memory about fresh" in p.prefetch("fresh", session_id="S2")
+    assert p._prefetch_pending is None
+    assert p._format_auto_skill_block() == ""

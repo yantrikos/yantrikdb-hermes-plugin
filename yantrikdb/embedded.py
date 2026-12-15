@@ -33,6 +33,7 @@ from typing import Any
 from . import (
     embedders as _embedders_mod,  # noqa: F401 — register submodule for test patching; heavy deps inside the loader classes remain lazy
 )
+from . import reranker
 from .client import (
     YantrikDBClientError,
     YantrikDBConfig,
@@ -420,6 +421,11 @@ class EmbeddedYantrikDBClient:
     ``handle_tool_call`` works against either backend without branching.
     """
 
+    supports_time_window = True
+    # recall(rerank=True) is accepted; whether it reranks depends on the engine
+    # (set_reranker, 0.26.0+) and the [rerank] extra, and the response says so.
+    supports_rerank = True
+
     def __init__(self, config: YantrikDBConfig) -> None:
         self.config = config
 
@@ -427,6 +433,13 @@ class EmbeddedYantrikDBClient:
 
         db_path = config.db_path or _default_db_path()
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+
+        # The engine reads its rerank pool from the environment once per
+        # process, so it is handed over before any engine of this process
+        # can read it. The model itself is loaded on the first explicit
+        # recall (see _rerank_ready), not here.
+        if config.recall_rerank:
+            reranker.apply_pool(config.rerank_pool)
 
         # Reuse an already-open engine for this database + embedder when one
         # exists in this process (see the cache notes above). Checked BEFORE
@@ -721,6 +734,8 @@ class EmbeddedYantrikDBClient:
         author: str | None = None,
         mechanism: str | None = None,
         basis: str = "asserted",
+        certainty: float | None = None,
+        created_at: float | None = None,
     ) -> dict[str, Any]:
         safe_text = truncate_text(text, self.config.max_text_len)
         ns = namespace or self.config.namespace
@@ -729,33 +744,46 @@ class EmbeddedYantrikDBClient:
         metadata = _with_default_provenance(
             metadata, basis=basis, author=author, mechanism=mechanism,
         )
-        prov_kwargs = {"source": source} if source is not None else {}
+        # Provenance and observation time (#161, ledger records). Forwarded only
+        # when set, so every existing caller sends the engine exactly what it did.
+        prov: dict[str, Any] = {}
+        if source is not None:
+            prov["source"] = str(source)
+        if certainty is not None:
+            prov["certainty"] = float(certainty)
         if supersedes_rid:
             if idempotency_key:
                 raise YantrikDBClientError(
                     "supersedes_rid and idempotency_key are mutually exclusive: "
                     "a superseding write must never collapse onto an existing rid."
                 )
+            if created_at is not None:
+                # The engine's record_with_links takes no observation time.
+                raise YantrikDBClientError(
+                    "created_at is not available with supersedes_rid"
+                )
             try:
                 rid = self._db.record_with_links(
                     safe_text,
                     [{"target_rid": supersedes_rid, "link_type": "supersedes"}],
                     memory_type=mt, importance=float(importance),
-                    namespace=ns, domain=dom, metadata=metadata, **prov_kwargs,
+                    namespace=ns, domain=dom, metadata=metadata, **prov,
                 )
             except Exception as e:
                 raise _map_engine_error("remember(supersedes)", e) from e
             return {"rid": rid, "supersedes": supersedes_rid}
+        if created_at is not None:
+            prov["created_at"] = float(created_at)
         if idempotency_key:
             return self._remember_idempotent(
                 safe_text, key=idempotency_key, memory_type=mt,
                 importance=float(importance), namespace=ns, domain=dom,
-                metadata=metadata, source=source,
+                metadata=metadata, **prov,
             )
         try:
             rid = self._db.record_text(
                 safe_text, memory_type=mt, importance=float(importance),
-                namespace=ns, domain=dom, metadata=metadata, **prov_kwargs,
+                namespace=ns, domain=dom, metadata=metadata, **prov,
             )
         except Exception as e:
             raise _map_engine_error("remember", e) from e
@@ -764,7 +792,7 @@ class EmbeddedYantrikDBClient:
     def _remember_idempotent(
         self, text: str, *, key: str, memory_type: str, importance: float,
         namespace: str, domain: str, metadata: dict[str, Any] | None,
-        source: str | None = None,
+        **prov: Any,
     ) -> dict[str, Any]:
         """Keyed write via ``record(idempotency_key=)`` (engine 0.10+).
 
@@ -779,8 +807,7 @@ class EmbeddedYantrikDBClient:
             rid = self._db.record(
                 text=text, memory_type=memory_type, importance=importance,
                 namespace=namespace, domain=domain, metadata=metadata,
-                idempotency_key=key,
-                **({"source": source} if source is not None else {}),
+                idempotency_key=key, **prov,
             )
             return {"rid": rid, "idempotent": True}
         except AttributeError:
@@ -819,6 +846,9 @@ class EmbeddedYantrikDBClient:
         as_of: float | None = None,
         skip_reinforce: bool = False,
         include_consolidated: bool = False,
+        expand_entities: bool = False,
+        time_window: tuple[float, float] | None = None,
+        rerank: bool = False,
     ) -> dict[str, Any]:
         # Two read knobs the engine has had for a long time and the client never
         # exposed:
@@ -832,10 +862,14 @@ class EmbeddedYantrikDBClient:
         # `recall_as_of` takes neither switch. Refuse the combination instead of
         # silently returning a result that ignores what was asked for — the same
         # discipline the superseded/as_of pair already follows.
-        if as_of is not None and (skip_reinforce or include_consolidated):
+        if as_of is not None and (
+            include_superseded or skip_reinforce or include_consolidated
+            or expand_entities or time_window is not None
+        ):
             raise YantrikDBClientError(
-                "skip_reinforce/include_consolidated are not available with as_of: "
-                "the engine's historical recall takes neither switch"
+                "include_superseded/skip_reinforce/include_consolidated/"
+                "expand_entities/time_window are not available with as_of: the "
+                "engine's historical recall takes none of them"
             )
         # Only forward what was asked for. Passing `skip_reinforce=False` to an
         # engine that predates the keyword would be a TypeError, and the client
@@ -845,6 +879,16 @@ class EmbeddedYantrikDBClient:
             extra["skip_reinforce"] = True
         if include_consolidated:
             extra["include_consolidated"] = True
+        if expand_entities:
+            extra["expand_entities"] = True
+        # Rerank: the explicit recall tool asks for it, nothing else does.
+        # Historical recall (`recall_as_of`) has no rerank stage, so it stays
+        # plain. Every way rerank can be unavailable (old engine, no [rerank]
+        # extra, model not downloadable) answers plain recall with
+        # `reranked: false`, never an error.
+        reranked = bool(rerank) and as_of is None and self._rerank_ready()
+        if reranked:
+            extra["rerank"] = True
         try:
             if as_of is not None:
                 results = self._db.recall_as_of(
@@ -864,12 +908,36 @@ class EmbeddedYantrikDBClient:
                     domain=domain,
                     memory_type=memory_type,
                     include_superseded=bool(include_superseded),
+                    time_window=time_window,
                     **extra,
                 )
         except Exception as e:
             raise _map_engine_error("recall", e) from e
         items = list(results) if results else []
-        return {"results": items, "total": len(items)}
+        if not rerank:
+            return {"results": items, "total": len(items)}
+        # The engine falls back to plain order when the reranker fails, and
+        # then leaves `rerank_score` unset on every hit.
+        if reranked and items:
+            reranked = any(r.get("rerank_score") is not None for r in items)
+        return {"results": items, "total": len(items), "reranked": reranked}
+
+    def _rerank_ready(self) -> bool:
+        """Attach the cross-encoder to this engine on first use.
+
+        Lazy rather than at engine open: loading the model can mean a
+        download, and a host that never calls the recall tool should neither
+        wait for it nor hold it in memory.
+        """
+        try:
+            return reranker.ensure_attached(
+                self._db, reranker.clamp_tokens(self.config.rerank_max_tokens),
+                reranker.clamp_keep(getattr(self.config, "rerank_keep", reranker.DEFAULT_KEEP)),
+                bool(getattr(self.config, "rerank_window", True)),
+            )
+        except Exception as e:  # noqa: BLE001 - rerank is optional; recall is not
+            logger.debug("YantrikDB rerank attach failed: %s", e)
+            return False
 
     def forget(self, rid: str) -> dict[str, Any]:
         try:
@@ -997,6 +1065,24 @@ class EmbeddedYantrikDBClient:
         except Exception as e:
             raise _map_engine_error("linked_records", e) from e
         return {"rid": rid, "links": [dict(x) for x in (links or [])]}
+
+    def link(self, source_rid: str, target_rid: str, link_type: str) -> dict[str, Any]:
+        """Add one record-to-record link (engine ``link``); idempotent per triple."""
+        try:
+            link_id = self._db.link(source_rid, target_rid, link_type)
+        except Exception as e:
+            raise _map_engine_error("link", e) from e
+        return {"link_id": link_id}
+
+    def fact_key_heads(self, key: str, *, namespace: str | None = None) -> list[str]:
+        """Current head rid(s) of a named fact (engine ``fact_key_heads``); [] when none."""
+        try:
+            heads = self._db.fact_key_heads(key, namespace or self.config.namespace)
+        except ValueError as e:
+            raise YantrikDBClientError(f"fact_key_heads: {e}") from e
+        except Exception as e:
+            raise _map_engine_error("fact_key_heads", e) from e
+        return [str(r) for r in (heads or [])]
 
     # -- Maintenance --------------------------------------------------
 

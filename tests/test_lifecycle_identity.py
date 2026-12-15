@@ -9,6 +9,13 @@ Two properties are pinned here, both measured as broken on v0.30.0 (issues #120,
   the cadence slot, and a write that has not started is dropped after shutdown.
 
 Each test states the old behaviour where it differs, so the change is visible in CI.
+
+#163 replaced one contract on purpose: the memory block is no longer the previous
+turn's look-ahead. `prefetch()` recalls for the query it is serving, on one bounded
+worker under a deadline; `queue_prefetch()` still computes the skill block for the next
+turn. The request-identity guarantees therefore apply to the skill block (queued) and
+to the auto-recall worker (late results are discarded); tests marked "#163" were
+rewritten for that and say what they pinned before.
 """
 from __future__ import annotations
 
@@ -51,6 +58,7 @@ class BlockingClient(MagicMock):
                              "created_at": time.time(), "metadata": {"source": "hermes"}}]}
 
     def skill_search(self, query, top_k=None):
+        self.entered.setdefault("skill:" + query, threading.Event()).set()
         self.gate("skill:" + query).wait(10)
         return {"skills": [{"skill_id": f"skill-{query}", "skill_type": "procedure",
                             "score": 0.9, "body": "b"}]}
@@ -98,39 +106,55 @@ def _wait(p, attr="_prefetch_thread", timeout=10):
 
 # --------------------------------------------------------------- prefetch identity
 
-def test_look_ahead_is_served_at_the_next_turn(provider_of):
-    """Intended: a block computed at the end of turn N is served at the start of N+1."""
+def test_next_turn_gets_its_own_query_not_the_look_ahead(provider_of):
+    """#163, contract replaced. Before: the block computed at the end of turn N (for
+    qN) was served at the start of N+1. Now N+1 gets a block for its own query only."""
     p, _ = provider_of()
     p.queue_prefetch("qN", session_id="S1")
     _wait(p)
-    assert "memory about qN" in p.prefetch("qN+1", session_id="S1")
+    served = p.prefetch("qN+1", session_id="S1")
+    assert "memory about qN+1 " in served
+    assert "memory about qN " not in served
 
 
 def test_late_worker_is_not_served_two_turns_later(provider_of):
-    """Old behaviour: turn N+2 was served the block for turn N (issue #120, case 1)."""
+    """Old behaviour: turn N+2 was served the block for turn N (issue #120, case 1).
+
+    #163: the late worker is now the auto-recall worker that overran its deadline
+    (before, the queued look-ahead worker). Its result must reach no later turn."""
     p, c = provider_of()
+    p._config.auto_recall_deadline_ms = 50
     c.gate("qLate", open_now=False)
-    p.queue_prefetch("qLate", session_id="S1")
+    assert p.prefetch("qLate", session_id="S1") == ""     # overran: nothing to serve
     c.entered["qLate"].wait(5)
-    assert p.prefetch("qN+1", session_id="S1") == ""      # worker not finished: nothing to serve
+    assert p.prefetch("qN+1", session_id="S1") == ""      # slot still held: no second worker
     c.gates["qLate"].set()
-    _wait(p)
-    assert p.prefetch("qN+2", session_id="S1") == ""      # superseded, must not be served
+    _wait(p, "_auto_recall_worker")
+    served = p.prefetch("qN+2", session_id="S1")
+    assert "memory about qN+2" in served
+    assert "qLate" not in served                          # discarded, never served
 
 
 def test_older_worker_cannot_overwrite_the_newer_turn(provider_of):
-    """Old behaviour: the later-finishing older worker replaced the newer block."""
+    """Old behaviour: the later-finishing older worker replaced the newer block.
+
+    #163: queued workers now carry the skill block only, so the property is pinned on
+    it (before: on the memory block, which is no longer queued)."""
     p, c = provider_of()
-    c.gate("qOld", open_now=False)
+    p._config.auto_skill_attach = True
+    p._config.skills_enabled = True
+    c.gate("skill:qOld", open_now=False)
     p.queue_prefetch("qOld", session_id="S1")
-    c.entered["qOld"].wait(5)
+    c.entered["skill:qOld"].wait(5)
     p.queue_prefetch("qNew", session_id="S1")
     _wait(p)
-    c.gates["qOld"].set()
+    c.gates["skill:qOld"].set()
     time.sleep(0.3)
+    skills = p._format_auto_skill_block()
+    assert "skill-qNew" in skills
+    assert "qOld" not in skills
     served = p.prefetch("qNext", session_id="S1")
-    assert "memory about qNew" in served
-    assert "qOld" not in served
+    assert "memory about qNext" in served and "qOld" not in served
 
 
 def test_late_write_cannot_resurrect_a_cleared_session(provider_of):
@@ -149,33 +173,40 @@ def test_late_write_cannot_resurrect_a_cleared_session(provider_of):
 
 
 def test_memory_and_skill_share_one_request(provider_of):
-    """The block and the skill block must come from the same request, or neither is served."""
+    """#163, contract replaced. Before: the queued request carried the memory block AND
+    the skills, served together or not at all. Now the request carries the skills only;
+    the memory block is recalled for the serving turn's own query, and serving it still
+    closes the request's window without dropping that turn's skills."""
     p, c = provider_of()
-    # The skill block is part of the same request, so this test needs the skill
-    # path enabled regardless of the ambient config.
     p._config.auto_skill_attach = True
     p._config.skills_enabled = True
     p.queue_prefetch("qBoth", session_id="S1")
     _wait(p)
     entry = p._prefetch_pending
     assert entry is not None and entry["request"] == p._prefetch_generation
-    assert "memory about qBoth" in entry["block"]
+    assert not entry.get("block")                   # no memory is queued any more
     assert entry["skills"] and entry["skills"][0]["skill_id"] == "skill-qBoth"
-    # serving the memory block must not leave the skills behind for a later turn
-    p.prefetch("qBoth+1", session_id="S1")
+    served = p.prefetch("qBoth+1", session_id="S1")
+    assert "memory about qBoth+1" in served
+    assert p._prefetch_closed_request == entry["request"]
     assert p._prefetch_pending is not None          # skills still belong to THIS turn
     p._format_auto_skill_block()
     assert p._prefetch_pending is None
 
 
 def test_no_default_key_hands_a_block_to_another_session(provider_of):
-    """Old behaviour: a provider without a session id served its block to the next session."""
+    """Old behaviour: a provider without a session id served its block to the next session.
+
+    #163: S2 now gets a block recalled for its own query (before: ""); what must never
+    reach it is anything computed for the anonymous request."""
     p, _ = provider_of()
     p._session_id = ""
     p.queue_prefetch("qAnonymous", session_id="")
     _wait(p)
     p._session_id = "S2"
-    assert p.prefetch("qOther", session_id="S2") == ""
+    served = p.prefetch("qOther", session_id="S2")
+    assert "memory about qOther" in served
+    assert "qAnonymous" not in served
 
 
 # --------------------------------------------------------------- maintenance locking

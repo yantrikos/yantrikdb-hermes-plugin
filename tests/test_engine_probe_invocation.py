@@ -33,10 +33,13 @@ def _run(interp: str, flags: list[str], code: str, **kw) -> subprocess.Completed
 def test_minus_capital_i_is_what_dropped_user_site():
     """Documents the regression: the flag the probe used to pass disables user site."""
     code = "import site, json; print(json.dumps(site.ENABLE_USER_SITE))"
-    assert json.loads(_run(BASE, ["-I"], code).stdout) is False
-    assert json.loads(_run(BASE, ["-P"], code).stdout) is True
+    # Without -E the interpreter reads PYTHONNOUSERSITE, which gate harnesses
+    # export; the claim here is about the flags, so the variable is removed.
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONNOUSERSITE"}
+    assert json.loads(_run(BASE, ["-I"], code, env=env).stdout) is False
+    assert json.loads(_run(BASE, ["-P"], code, env=env).stdout) is True
     # The probe's actual pair keeps site processing on.
-    assert json.loads(_run(BASE, ["-E", "-P"], code).stdout) is True
+    assert json.loads(_run(BASE, ["-E", "-P"], code, env=env).stdout) is True
 
 
 def test_user_site_install_is_visible_to_the_probe_flags():

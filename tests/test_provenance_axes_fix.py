@@ -129,10 +129,11 @@ def test_delegation_lands_in_a_real_synthetic_database(provider_module, tmp_path
     try:
         p = provider_module.YantrikDBMemoryProvider.__new__(provider_module.YantrikDBMemoryProvider)
         p._cron_skipped = False
-        p._config = types.SimpleNamespace(capture_delegations=True, delegation_max_len=4000)
+        p._config = types.SimpleNamespace(capture_delegations=True, delegation_max_len=4000, scrub_hex_mode="cue")
         p._client = client
         p._namespace = "prov"
         p._session_id = "s1"
+        p._ledger = None
         p._breaker_open = lambda: False
         p._note_write = lambda *a, **k: None
         p._warn_write_dropped = lambda *a, **k: None
@@ -181,10 +182,11 @@ def test_a_stated_delegation_basis_wins_over_the_default(provider_module):
 
     p = provider_module.YantrikDBMemoryProvider.__new__(provider_module.YantrikDBMemoryProvider)
     p._cron_skipped = False
-    p._config = types.SimpleNamespace(capture_delegations=True, delegation_max_len=4000)
+    p._config = types.SimpleNamespace(capture_delegations=True, delegation_max_len=4000, scrub_hex_mode="cue")
     p._client = FakeClient()
     p._namespace = "prov"
     p._session_id = "s1"
+    p._ledger = None
     p._breaker_open = lambda: False
     p._note_write = lambda *a, **k: None
     p._warn_write_dropped = lambda *a, **k: None
