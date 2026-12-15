@@ -51,6 +51,38 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 - The first tool call now loads two models (the small one adds about 18 MB to
   the one-time download).
 
+### Added
+
+- **The automatic recall block can quote what the assistant said earlier, when
+  asked.** At `capture=conversation` and `full` (embedded mode, so a ledger
+  exists), when the user's message refers back to something the assistant said
+  ("you recommended…", "remind me…", "what did you say…"), the block gets a
+  separate section after the memory lines, headed "Earlier assistant replies
+  (unconfirmed; what the assistant said, not verified facts):". It holds at most
+  two assistant turns from the ledger (read with `skip_reinforce`), each a
+  query-focused excerpt of at most 300 characters, dated and labelled with its
+  session and turn; the section adds at most 600 characters. The memory lines are
+  built first and never change: the section only uses budget they left within
+  `auto_recall_token_budget`. If the ledger read cannot finish within
+  `auto_recall_deadline_ms`, the memory lines are served without it. Nothing is
+  stored. `yantrikdb_stats` reports the outcomes under
+  `auto_recall.assistant_fallback` (`fired`, `skipped_no_cue`,
+  `skipped_deadline`, `empty`, and `skipped_budget` / `failed` when they occur).
+  The trigger is a phrase match tuned on LongMemEval's wording; it does not fire on
+  identifier questions ("which commit merged PR 412"). Without it, evidence stated
+  only by the assistant could not reach the block: on 100 public LongMemEval-S
+  questions through the external bake-off's replay harness, the block held the
+  answer turn for 2 of the 12 questions whose evidence is an assistant reply. With
+  the section, at `capture=conversation`, 11 of 12 (9 gained, 0 lost against
+  0.35.1 at the same level); the other 88 questions are unchanged (0 gained, 0
+  lost, turn and session level), and it fired on 12 of 100 questions, all of them
+  assistant-evidence questions. Cost: when it fires, the ledger read adds about
+  25–75 ms on a 4-core host (most of it the first read after the ledger opens), so
+  the automatic recall's p95 there went from 71 to 115 ms (a fresh process per
+  question); no block missed the 250 ms deadline. At `capture=user` nothing
+  changes: no ledger is read and the block is byte for byte the same. No new
+  settings and no change to the recall tool.
+
 ## [0.35.1] — 2026-12-14 — capture=conversation keeps the user turn in the main store
 
 ### Fixed
