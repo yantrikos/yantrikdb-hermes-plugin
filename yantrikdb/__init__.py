@@ -2040,6 +2040,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # ledger read times, which decide whether a read can still fit the deadline.
         self._asst_fb_counts: dict[str, int] = {}
         self._asst_fb_ms: deque[float] = deque(maxlen=50)
+        # At most one ledger read in flight per provider. It runs on its own thread,
+        # beside the main recall, and may outlive the turn that started it (engine
+        # calls cannot be cancelled); while it does, later turns skip the fallback.
+        self._asst_fb_reader: threading.Thread | None = None
+        self._asst_fb_inflight = False
 
         self._failure_count: int = 0
         self._breaker_open_until: float = 0.0
@@ -2972,7 +2977,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
         else:
             self._maintenance_lock.release()
         for t in (
-            self._prefetch_thread, self._auto_recall_worker,
+            self._prefetch_thread, self._auto_recall_worker, self._asst_fb_reader,
             self._sync_thread, self._maintenance_thread,
         ):
             if t and t.is_alive():
@@ -3516,10 +3521,19 @@ class YantrikDBMemoryProvider(MemoryProvider):
         block = ""
         error = False
         query = ""
+        lbox: dict[str, Any] | None = None
+        fb_pre: str | None = None
         try:
             # The query is the user's message, and the engine keeps recall
             # queries (the knowledge-gap demand log): it is a write too.
             query, _ = self._scrub(box["query"])
+            # The cue is a regex on the message: free. When it matches, the ledger
+            # read starts now, on its own thread, and runs beside the main recall.
+            try:
+                lbox, fb_pre = self._asst_fb_start(query, box)
+            except Exception as e:  # noqa: BLE001 - the fallback never costs the main block
+                logger.debug("YantrikDB assistant-reply fallback failed to start: %s", e)
+                lbox, fb_pre = None, "failed"
             block = self._build_recall_block(query)
             self._record_success()
         except ScrubError as e:
@@ -3546,7 +3560,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 # Whatever goes wrong here, the worker must still free the slot and
                 # publish the main block below.
                 try:
-                    extra, box["fb_outcome"] = self._assistant_fallback(query, block, box)
+                    if lbox is None:
+                        extra, box["fb_outcome"] = "", fb_pre
+                    else:
+                        extra, box["fb_outcome"] = self._asst_fb_finish(query, block, lbox, box)
                 except Exception as e:  # noqa: BLE001 - the fallback never costs the main block
                     logger.debug("YantrikDB assistant-reply fallback failed: %s", e)
                     extra, box["fb_outcome"] = "", "failed"
@@ -3565,52 +3582,85 @@ class YantrikDBMemoryProvider(MemoryProvider):
         if late:
             self._count_auto_recall("late_discarded")
 
-    def _assistant_fallback(
-        self, query: str, main_block: str, box: dict[str, Any],
-    ) -> tuple[str, str | None]:
-        """Stage 2: the labelled assistant-reply section and its outcome.
+    def _asst_fb_start(
+        self, query: str, box: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """Stage 2a, before the main recall: start the ledger read if the cue matches.
 
-        ``("", None)`` without a ledger (``capture=user``): nothing is read and
-        nothing is counted. Otherwise it fires only on the recall-intent cue, reads
-        the ledger (``skip_reinforce``) only if the read can still fit the deadline,
-        and uses only the budget the fixed main block left (at most
-        ``_ASST_FB_TOTAL_CHARS`` added, separator included). Ledger text was
-        scrubbed when it was written; nothing else is added. Nothing is stored.
+        Returns ``(read box, None)`` when a read started, else ``(None, outcome)``;
+        the outcome is ``None`` without a ledger (``capture=user``: nothing is read
+        and nothing is counted). No read starts when one is still in flight (no
+        pile-up), or when recent reads (median) took longer than the time left:
+        those would only be thrown away at the deadline. Each such admission skip
+        drops the oldest sample, so one slow cold read cannot switch the fallback off
+        for good.
         """
         ledger = self._ledger
         if ledger is None:
-            return "", None
+            return None, None
         if not _assistant_recall_cue(query):
-            return "", "skipped_no_cue"
+            return None, "skipped_no_cue"
+        left_ms = (box["deadline_at"] - time.monotonic()) * 1000.0
+        lbox: dict[str, Any] = {"hits": [], "error": False, "done": threading.Event()}
+        with self._auto_recall_lock:
+            if self._asst_fb_inflight:
+                return None, "skipped_busy"
+            recent = sorted(self._asst_fb_ms)
+            expect_ms = recent[len(recent) // 2] if recent else 0.0
+            if left_ms <= expect_ms:
+                if recent:
+                    self._asst_fb_ms.popleft()
+                return None, "skipped_deadline"
+            self._asst_fb_inflight = True
+            reader = threading.Thread(
+                target=self._asst_fb_read, args=(ledger, query, lbox),
+                daemon=True, name="yantrikdb-assistant-fallback",
+            )
+            self._asst_fb_reader = reader
+            try:
+                reader.start()
+            except RuntimeError:  # interpreter cannot start a thread (shutdown, limits)
+                self._asst_fb_inflight = False
+                return None, "failed"
+        return lbox, None
+
+    def _asst_fb_read(self, ledger: Any, query: str, lbox: dict[str, Any]) -> None:
+        """The ledger read (``skip_reinforce``), on its own thread. Its result goes only
+        to the box of the turn that started it; a late result is never served."""
+        t0 = time.perf_counter()
+        try:
+            resp = ledger.recall(query, top_k=_ASST_FB_LEDGER_TOP_K, skip_reinforce=True)
+            lbox["hits"] = list((resp or {}).get("results") or [])
+        except Exception as e:  # noqa: BLE001 - the fallback never costs the main block
+            lbox["error"] = True
+            logger.debug("YantrikDB assistant-reply fallback read failed: %s", e)
+        finally:
+            with self._auto_recall_lock:
+                self._asst_fb_ms.append((time.perf_counter() - t0) * 1000.0)
+                self._asst_fb_inflight = False
+            lbox["done"].set()
+
+    def _asst_fb_finish(
+        self, query: str, main_block: str, lbox: dict[str, Any], box: dict[str, Any],
+    ) -> tuple[str, str]:
+        """Stage 2b, after the main block is fixed: the labelled section and its outcome.
+
+        Uses only the budget the main block left (at most ``_ASST_FB_TOTAL_CHARS``
+        added, separator included) and waits for the read no longer than the
+        deadline, so the worker slot is never held past it. Ledger text was
+        scrubbed when it was written; nothing else is added. Nothing is stored.
+        """
         cfg = self._config
         char_cap = cfg.auto_recall_token_budget * 4 if cfg is not None else 8000
         sep = len(_ASST_FB_SEP) if main_block else 0
         room = min(_ASST_FB_TOTAL_CHARS, char_cap - len(main_block)) - sep
         if room < len(_ASST_FB_HEADER) + 1 + _ASST_FB_MIN_HIT_CHARS:
             return "", "skipped_budget"
-        # Admission: when recent ledger reads took longer (median) than the time left,
-        # this one would most likely be thrown away at the deadline while holding the
-        # worker slot. Each such skip drops the oldest sample, so one slow read (a
-        # cold first call) cannot switch the fallback off for good.
-        left_ms = (box["deadline_at"] - time.monotonic()) * 1000.0
-        with self._auto_recall_lock:
-            recent = sorted(self._asst_fb_ms)
-            expect_ms = recent[len(recent) // 2] if recent else 0.0
-            if left_ms <= expect_ms and recent:
-                self._asst_fb_ms.popleft()
-        if left_ms <= expect_ms:
+        if not lbox["done"].wait(max(0.0, box["deadline_at"] - time.monotonic())):
             return "", "skipped_deadline"
-        t0 = time.perf_counter()
-        try:
-            resp = ledger.recall(query, top_k=_ASST_FB_LEDGER_TOP_K, skip_reinforce=True)
-            hits = list((resp or {}).get("results") or [])
-        except Exception as e:  # noqa: BLE001 - the fallback never costs the main block
-            logger.debug("YantrikDB assistant-reply fallback failed: %s", e)
+        if lbox["error"]:
             return "", "failed"
-        finally:
-            with self._auto_recall_lock:
-                self._asst_fb_ms.append((time.perf_counter() - t0) * 1000.0)
-        extra = _format_assistant_fallback(hits, query, room)
+        extra = _format_assistant_fallback(lbox["hits"], query, room)
         return extra, ("fired" if extra else "empty")
 
     def _build_recall_block(self, query: str) -> str:

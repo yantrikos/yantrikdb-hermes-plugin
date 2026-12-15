@@ -63,11 +63,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
   query-focused excerpt of at most 300 characters, dated and labelled with its
   session and turn; the section adds at most 600 characters. The memory lines are
   built first and never change: the section only uses budget they left within
-  `auto_recall_token_budget`. If the ledger read cannot finish within
-  `auto_recall_deadline_ms`, the memory lines are served without it. Nothing is
-  stored. `yantrikdb_stats` reports the outcomes under
+  `auto_recall_token_budget`. The ledger read runs on its own thread beside the
+  main-store recall (at most one in flight per provider); if it has not finished
+  within `auto_recall_deadline_ms`, the memory lines are served without it.
+  Nothing is stored. `yantrikdb_stats` reports the outcomes under
   `auto_recall.assistant_fallback` (`fired`, `skipped_no_cue`,
-  `skipped_deadline`, `empty`, and `skipped_budget` / `failed` when they occur).
+  `skipped_deadline`, `empty`, and `skipped_busy` / `skipped_budget` / `failed`
+  when they occur).
   The trigger is a phrase match tuned on LongMemEval's wording; it does not fire on
   identifier questions ("which commit merged PR 412"). Without it, evidence stated
   only by the assistant could not reach the block: on 100 public LongMemEval-S

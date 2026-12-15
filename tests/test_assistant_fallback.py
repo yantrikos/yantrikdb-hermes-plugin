@@ -130,8 +130,11 @@ class FixedClient(MagicMock):
     def __init__(self, *a, memories=(), **kw):
         super().__init__(*a, **kw)
         self.memories = list(memories)
+        self.delay = 0.0
 
     def recall(self, query, *, namespace=None, top_k=None, domain=None, **kw):
+        if self.delay:
+            time.sleep(self.delay)
         return {"results": [dict(m) for m in self.memories]}
 
     def skill_search(self, query, top_k=None):
@@ -157,13 +160,26 @@ class FakeLedger:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.gate: threading.Event | None = None
         self.entered = threading.Event()
+        self.delay = 0.0
+        self.active = 0
+        self.max_active = 0
+        self._lock = threading.Lock()
 
     def recall(self, query, **kw):
-        self.calls.append((query, kw))
+        with self._lock:
+            self.calls.append((query, kw))
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
         self.entered.set()
-        if self.gate is not None:
-            self.gate.wait(10)
-        return {"results": [dict(h) for h in self.hits]}
+        try:
+            if self.gate is not None:
+                self.gate.wait(10)
+            if self.delay:
+                time.sleep(self.delay)
+            return {"results": [dict(h) for h in self.hits]}
+        finally:
+            with self._lock:
+                self.active -= 1
 
     def snapshot(self):
         return {}
@@ -180,8 +196,10 @@ _LONG_REPLY = (
 def fixed(provider_module):
     built = []
 
-    def build(memories, hits, **cfg):
+    def build(memories, hits, client_out=None, **cfg):
         c = FixedClient(memories=memories)
+        if client_out is not None:
+            client_out.append(c)
         p = provider_module.YantrikDBMemoryProvider()
         with patch.object(provider_module, "make_backend", return_value=c):
             p.initialize("S1", agent_workspace="ws", agent_identity="coder", platform="cli")
@@ -199,9 +217,9 @@ def fixed(provider_module):
 
 
 def _wait_idle(p, timeout=10.0):
-    w = p._auto_recall_worker
-    if w is not None:
-        w.join(timeout)
+    for w in (p._auto_recall_worker, p._asst_fb_reader):
+        if w is not None:
+            w.join(timeout)
 
 
 def test_caps_two_hits_300_each_600_total(fixed, provider_module):
@@ -270,7 +288,8 @@ def test_no_room_left_means_no_fallback(fixed, provider_module):
     block = p.prefetch(CUE_QUERY, session_id="S1")
     main, section = _split(block)
     assert section == ""
-    assert led.calls == []                             # not even read
+    # The read starts with the main recall, before the main block's size is known;
+    # its result is dropped once the fixed main block leaves no room.
     assert _fallback_stats(p)["skipped_budget"] == 1
 
 
@@ -446,3 +465,106 @@ def test_capture_user_block_is_byte_identical(make_provider):
     assert block == FRAME + mains[-1]
     assert HEADER not in block
     assert _fallback_stats(p) is None
+
+
+# --- concurrency: the ledger read runs beside the main recall ---------------------
+
+def test_ledger_read_overlaps_the_main_recall(fixed):
+    """Main recall and ledger read each take 0.25 s: the block costs about one of
+    them, not both (a sequential read would take at least 0.5 s)."""
+    clients: list[Any] = []
+    p, led = fixed([_memory(0, "The user is planning a trip to Rome.")],
+                   [_asst_hit(0, "I recommend Roscioli near the Pantheon.")],
+                   client_out=clients, auto_recall_deadline_ms=2000)
+    clients[0].delay = 0.25
+    led.delay = 0.25
+    t0 = time.monotonic()
+    block = p.prefetch(CUE_QUERY, session_id="S1")
+    took = time.monotonic() - t0
+    assert HEADER in block and "The user is planning a trip to Rome." in block
+    assert took < 0.45, took
+    assert _fallback_stats(p)["fired"] == 1
+
+
+def test_a_slow_ledger_read_does_not_delay_the_main_block(fixed):
+    """The ledger read outlives the deadline: the main block is still served at the
+    deadline, and the worker slot is free for the next turn's main recall."""
+    p, led = fixed([_memory(0, "The user is planning a trip to Rome.")],
+                   [_asst_hit(0, "I recommend Roscioli near the Pantheon.")],
+                   auto_recall_deadline_ms=150)
+    led.gate = threading.Event()
+    t0 = time.monotonic()
+    first = p.prefetch(CUE_QUERY, session_id="S1")
+    assert time.monotonic() - t0 < 1.0
+    assert "The user is planning a trip to Rome." in first and HEADER not in first
+    p._auto_recall_worker.join(2)                      # the main worker is done ...
+    assert not p._auto_recall_inflight                 # ... and has released the slot
+    assert p._asst_fb_reader.is_alive()                # while the read is still stuck
+    nxt = p.prefetch(PLAIN_QUERY, session_id="S1")
+    assert "The user is planning a trip to Rome." in nxt
+    snap = json.loads(p.handle_tool_call("yantrikdb_stats", {}))["auto_recall"]
+    assert snap["served"] == 2 and snap["misses"] == 0
+
+
+def test_no_pile_up_of_ledger_reads(fixed):
+    """Rapid cue turns while a read is stuck: no second read starts; each turn still
+    gets its main block and the skip is counted."""
+    p, led = fixed([_memory(0, "The user is planning a trip to Rome.")],
+                   [_asst_hit(0, "I recommend Roscioli near the Pantheon.")],
+                   auto_recall_deadline_ms=100)
+    led.gate = threading.Event()
+    for _ in range(4):
+        block = p.prefetch(CUE_QUERY, session_id="S1")
+        assert "The user is planning a trip to Rome." in block and HEADER not in block
+        # Only the main worker is waited for (it stops waiting for the read at the
+        # deadline); the stuck ledger read is not.
+        p._auto_recall_worker.join(2)
+    assert len(led.calls) == 1 and led.max_active == 1
+    stats = _fallback_stats(p)
+    assert stats["skipped_deadline"] == 1 and stats["skipped_busy"] == 3
+    led.gate.set()
+    _wait_idle(p)
+    # The stuck read is now the slow sample: one admission skip, then reads resume.
+    assert HEADER not in p.prefetch(CUE_QUERY, session_id="S1")
+    assert HEADER in p.prefetch(CUE_QUERY, session_id="S1")
+    assert len(led.calls) == 2 and led.max_active == 1
+
+
+def test_a_slow_section_build_cannot_delay_the_main_block(fixed, provider_module, monkeypatch):
+    """The read is done but building the section overruns the deadline: the caller
+    serves the fixed main block at the deadline and counts the skip once."""
+    p, _ = fixed([_memory(0, "The user is planning a trip to Rome.")],
+                 [_asst_hit(0, "I recommend Roscioli near the Pantheon.")],
+                 auto_recall_deadline_ms=150)
+    orig = provider_module._format_assistant_fallback
+
+    def slow(*a, **k):
+        time.sleep(0.5)
+        return orig(*a, **k)
+
+    monkeypatch.setattr(provider_module, "_format_assistant_fallback", slow)
+    t0 = time.monotonic()
+    block = p.prefetch(CUE_QUERY, session_id="S1")
+    assert time.monotonic() - t0 < 0.45
+    assert "The user is planning a trip to Rome." in block and HEADER not in block
+    _wait_idle(p)
+    snap = json.loads(p.handle_tool_call("yantrikdb_stats", {}))["auto_recall"]
+    assert snap["served"] == 1 and snap["misses"] == 0
+    assert "late_discarded" not in snap["outcomes"]
+    assert snap["assistant_fallback"]["skipped_deadline"] == 1
+    assert snap["assistant_fallback"]["fired"] == 0
+
+
+def test_a_failed_start_costs_only_the_fallback(fixed, provider_module, monkeypatch):
+    p, led = fixed([_memory(0, "The user is planning a trip to Rome.")],
+                   [_asst_hit(0, "I recommend Roscioli near the Pantheon.")])
+
+    def broken(query):
+        raise ValueError("cue bug")
+
+    monkeypatch.setattr(provider_module, "_assistant_recall_cue", broken)
+    block = p.prefetch(CUE_QUERY, session_id="S1")
+    assert "The user is planning a trip to Rome." in block and HEADER not in block
+    assert led.calls == []
+    snap = json.loads(p.handle_tool_call("yantrikdb_stats", {}))["auto_recall"]
+    assert snap["served"] == 1 and snap["assistant_fallback"]["failed"] == 1
