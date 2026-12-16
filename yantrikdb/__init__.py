@@ -85,6 +85,7 @@ from . import provenance as _prov
 from .client import (
     DEFAULT_NAMESPACE,
     RESOLVE_STRATEGIES,
+    ForgetReasonUnsupported,
     YantrikDBAuthError,
     YantrikDBClient,
     YantrikDBClientError,
@@ -578,6 +579,10 @@ FORGET_SCHEMA = {
             "rid": {
                 "type": "string",
                 "description": "Memory id returned by yantrikdb_recall or yantrikdb_remember.",
+            },
+            "reason": {
+                "type": "string",
+                "description": "Tombstone tag.",
             },
         },
         "required": ["rid"],
@@ -1380,6 +1385,16 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset({
     "yantrikdb_resolve_conflict",
     "yantrikdb_tasks",
 })
+
+# The tombstone tag hygiene cleanup puts on the rids it forgets. It is a
+# best-effort annotation, not something a caller asked for — so the hygiene
+# path drops it and retries plain when the engine cannot record one
+# (ForgetReasonUnsupported). The yantrikdb_forget tool degrades the same
+# way (PR #152 review round 3): a record asked to be forgotten is still
+# forgotten, and its result reports reason_stored: false rather than
+# claiming the tag landed. The client keeps raising the typed error;
+# degrading is each caller's choice.
+HYGIENE_FORGET_REASON = "hygiene_cleanup"
 
 
 # ---------------------------------------------------------------------------
@@ -5097,9 +5112,43 @@ class YantrikDBMemoryProvider(MemoryProvider):
         rid = (args.get("rid") or "").strip()
         if not rid:
             return tool_error("Missing required parameter: rid")
-        resp = self._require_client().forget(rid)
+        reason = (args.get("reason") or "").strip() or None
+        client = self._require_client()
+        # Pass the reason only when one was supplied, so a plain forget
+        # keeps the exact call shape it has today; a supplied reason is
+        # recorded on the tombstone (issue #139).
+        if not reason:
+            resp = client.forget(rid)
+            self._record_success()
+            return json.dumps({"rid": rid, "found": bool(resp.get("found", False))})
+        try:
+            resp = client.forget(rid, reason)
+        except ForgetReasonUnsupported:
+            # The engine predates forget_with_reason. The caller asked for
+            # the record to be forgotten; the reason annotates that act, it
+            # does not condition it. Degrade to a plain forget and say in
+            # the result that no reason was stored, rather than failing
+            # loudly and forgetting nothing (PR #152 review round 3). The
+            # client still raises the typed error: degrading is the
+            # caller's choice, as the hygiene path already does.
+            logger.debug(
+                "forget: engine cannot record tombstone reasons; "
+                "forgetting %s without one", rid,
+            )
+            resp = client.forget(rid)
+            self._record_success()
+            return json.dumps({
+                "rid": rid,
+                "found": bool(resp.get("found", False)),
+                "reason_stored": False,
+                "note": "this engine cannot store tombstone reasons; the record was forgotten without one",
+            })
         self._record_success()
-        return json.dumps({"rid": rid, "found": bool(resp.get("found", False))})
+        return json.dumps({
+            "rid": rid,
+            "found": bool(resp.get("found", False)),
+            "reason_stored": True,
+        })
 
     def _do_get_memory(self, args: dict[str, Any]) -> str:
         rid = (args.get("rid") or "").strip()
@@ -5600,7 +5649,19 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 forgotten: list[dict[str, Any]] = []
                 for rid in forget_rids:
                     try:
-                        resp = client.forget(rid)
+                        try:
+                            resp = client.forget(rid, HYGIENE_FORGET_REASON)
+                        except ForgetReasonUnsupported:
+                            # The engine predates forget_with_reason. The tag is
+                            # ours, not the user's: forgetting the rid matters
+                            # more than annotating it, so degrade to a plain
+                            # forget instead of recording an error and
+                            # forgetting nothing (PR #152 review).
+                            logger.debug(
+                                "hygiene: engine cannot record tombstone reasons; "
+                                "forgetting %s without one", rid,
+                            )
+                            resp = client.forget(rid)
                         found = bool(resp.get("found", False))
                     except YantrikDBError as e:
                         forgotten.append({"rid": rid, "error": str(e)})

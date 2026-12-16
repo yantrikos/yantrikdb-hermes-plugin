@@ -1068,6 +1068,17 @@ class YantrikDBClientError(YantrikDBError):
     """4xx — request was rejected (bad shape, quota, not found)."""
 
 
+class ForgetReasonUnsupported(YantrikDBClientError):
+    """The engine cannot record a tombstone reason.
+
+    Raised only when a caller supplied a reason the installed engine's
+    Python binding cannot carry (no ``forget_with_reason``). The
+    user-facing tool lets it propagate: a caller who asked for a reason
+    should hear that it cannot be recorded. Internal callers whose reason
+    is a best-effort tag (hygiene cleanup) catch it and retry without one.
+    """
+
+
 class YantrikDBServerError(YantrikDBError):
     """5xx — server failed to process the request."""
 
@@ -1352,8 +1363,14 @@ class YantrikDBClient:
             body["domain"] = domain
         return self._request("POST", "/v1/recall", body)
 
-    def forget(self, rid: str) -> dict[str, Any]:
-        return self._request("POST", "/v1/forget", {"rid": rid})
+    def forget(self, rid: str, reason: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"rid": rid}
+        if reason is not None and reason.strip():
+            # The server's /v1/forget accepts an optional reason and
+            # forwards it to the tombstone (issue #139). Send it only
+            # when there is one, so a plain forget keeps its wire shape.
+            body["reason"] = reason
+        return self._request("POST", "/v1/forget", body)
 
     def get_memory(
         self, rid: str, *, allowed: set[str] | None = None
