@@ -121,23 +121,39 @@ def _provider(provider_module, memories, *, env=None, monkeypatch=None):
     return p
 
 
-def _golden_outputs(p) -> list[str]:
+def _golden_outputs(p, **extra) -> list[str]:
     """The tool's payload (before the envelope, whose ``ts`` is the clock) and the
     enveloped result with ``ts`` pinned, for each golden call."""
     out = []
     for a in _GOLDEN_CALLS:
-        out.append(p._do_recall(dict(a)))
-        out.append(_TS_FIELD.sub('"ts": 0', p.handle_tool_call("yantrikdb_recall", dict(a))))
+        out.append(p._do_recall(dict(a, **extra)))
+        out.append(_TS_FIELD.sub('"ts": 0', p.handle_tool_call("yantrikdb_recall", dict(a, **extra))))
     return out
 
 
+def _without_scores(payload: str) -> str:
+    """0.36.0's response with each hit's ``scores`` removed (0.37.0's default)."""
+    d = json.loads(payload)
+    for r in d["results"]:
+        del r["scores"]
+    return json.dumps(d)
+
+
 # --- capture=user / HTTP: byte-identical to 0.36.0 -------------------------------------
+# The golden file is 0.36.0's output (a9f77a9). Since 0.37.0 `scores` comes only with
+# explain=true: with it the output is 0.36.0's byte for byte, without it it is 0.36.0's
+# minus `scores` and nothing else.
+
+def _check_golden(p):
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    assert _golden_outputs(p, explain=True) == golden
+    assert _golden_outputs(p) == [_without_scores(g) for g in golden]
+
 
 def test_golden_capture_user_is_byte_identical_to_0360(provider_module):
     p = _provider(provider_module, _GOLDEN_MEMS)
     assert p._ledger is None
-    expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
-    assert _golden_outputs(p) == expected
+    _check_golden(p)
 
 
 def test_golden_http_mode_at_capture_conversation_is_byte_identical(provider_module, monkeypatch):
@@ -146,8 +162,7 @@ def test_golden_http_mode_at_capture_conversation_is_byte_identical(provider_mod
                   env={"YANTRIKDB_MODE": "http", "YANTRIKDB_TOKEN": "t",
                        "YANTRIKDB_CAPTURE": "conversation"})
     assert p._ledger is None
-    expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
-    assert _golden_outputs(p) == expected
+    _check_golden(p)
 
 
 def test_without_a_ledger_there_is_no_conversation_key(provider_module):

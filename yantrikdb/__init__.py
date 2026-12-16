@@ -373,7 +373,7 @@ RECALL_SCHEMA = {
             "since": {
                 "type": "string",
                 "description": (
-                    "v0.5+: time-aware filter — only return memories created "
+                    "Time-aware filter — only return memories created "
                     "at-or-after this point. Accepts ISO timestamps "
                     "(2026-05-29T00:00:00Z, 2026-05-29) or relative shorthand "
                     "(today, yesterday, last week, 7d, 24h). Combine with "
@@ -385,7 +385,7 @@ RECALL_SCHEMA = {
             "until": {
                 "type": "string",
                 "description": (
-                    "v0.5+: time-aware filter — only return memories created "
+                    "Time-aware filter — only return memories created "
                     "before this point. Same formats as `since`. Embedded "
                     "applies it before top-k; with `as_of` or on the HTTP "
                     "backend it is applied after recall and can return fewer "
@@ -395,7 +395,7 @@ RECALL_SCHEMA = {
             "include_candidates": {
                 "type": "boolean",
                 "description": (
-                    "v0.5+: include source=extracted candidate facts "
+                    "Include source=extracted candidate facts "
                     "(certainty<=0.4) in results. Default false — "
                     "candidates are hidden until think() promotes them."
                 ),
@@ -404,7 +404,7 @@ RECALL_SCHEMA = {
                 "type": "array",
                 "items": {"type": "string"},
                 "description": (
-                    "v0.6+: list of rids (from a PRIOR recall) that proved "
+                    "List of rids (from a PRIOR recall) that proved "
                     "useful. Two consumers, switched separately: the engine "
                     "always records each rid as an explicit relevance label, "
                     "the strongest evidence its learning loop "
@@ -490,6 +490,10 @@ RECALL_SCHEMA = {
             "budget_chars": {
                 "type": "integer",
                 "description": "Pack size in characters, all included (default 8000, 1000-66000).",
+            },
+            "explain": {
+                "type": "boolean",
+                "description": "true: add the `scores` breakdown.",
             },
         },
         "required": ["query"],
@@ -4779,6 +4783,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
             ]
             self._bump_recall_feedback(surfaced_rids, "surfaced")
 
+        # A model may send "false" as a string; only an explicit yes turns it on.
+        explain = str(args.get("explain")).strip().lower() in ("true", "1", "yes")
         compact = []
         for r in results:
             why = list(r.get("why_retrieved") or [])
@@ -4794,18 +4800,18 @@ class YantrikDBMemoryProvider(MemoryProvider):
             if r.get("rerank_score") is not None:
                 # The cross-encoder's logit: what this list is ordered by.
                 dated["rerank_score"] = r.get("rerank_score")
-            compact.append({
-                "rid": rid,
-                "text": r.get("text"),
-                "score": r.get("score"),
+            hit: dict[str, Any] = {"rid": rid, "text": r.get("text"), "score": r.get("score")}
+            if explain:
                 # v0.4.17+ — full score-component breakdown from the engine.
                 # Per-component values (similarity, decay, recency, importance,
                 # graph_proximity, valence_multiplier) AND the weighted
-                # `contributions` that sum to the final score. Makes the
-                # ranking math fully visible to the agent — no opaque scores,
-                # no second LLM call to "explain why." None other Hermes
-                # memory provider exposes this.
-                "scores": r.get("scores"),
+                # `contributions` that sum to the final score. Since 0.37.0 only
+                # with explain=true: at about 336 characters a hit it was the
+                # largest field after the text, and a host that cuts the tool
+                # result at 8,000 characters saw 6.3 hits instead of 8.2.
+                hit["scores"] = r.get("scores")
+            compact.append({
+                **hit,
                 "importance": r.get("importance"),
                 "domain": r.get("domain"),
                 "created_at": r.get("created_at"),
