@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -50,8 +51,11 @@ class FixedClient(MagicMock):
     def __init__(self, *a, memories=(), **kw):
         super().__init__(*a, **kw)
         self.memories = list(memories)
+        self.delay = 0.0
 
     def recall(self, query, *, namespace=None, top_k=None, domain=None, **kw):
+        if self.delay:
+            time.sleep(self.delay)
         return {"results": [json.loads(json.dumps(m)) for m in self.memories][: top_k or None]}
 
     def skill_search(self, query, top_k=None):
@@ -70,9 +74,12 @@ class FakeLedger:
     def __init__(self, hits):
         self.hits = hits
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.delay = 0.0
 
     def recall(self, query, **kw):
         self.calls.append((query, kw))
+        if self.delay:
+            time.sleep(self.delay)
         return {"results": [json.loads(json.dumps(h)) for h in self.hits]}
 
     def session_turns(self, session_id):
@@ -297,6 +304,21 @@ def test_a_failing_ledger_costs_only_the_section(with_ledger, provider_module):
 
     led.recall = boom
     assert json.loads(_payload(p)) == base
+
+
+def test_ledger_read_runs_beside_the_main_recall(with_ledger):
+    """Main recall and ledger read each take 0.25 s: the call costs about one of them
+    (a sequential read would take at least 0.5 s), and the section is still there."""
+    p, led = with_ledger([_turn_hit(0, "I merged #365, the rerank stage, as 6b351b19.")])
+    p._client.delay = 0.25
+    led.delay = 0.25
+    t0 = time.monotonic()
+    out = json.loads(_payload(p))
+    took = time.monotonic() - t0
+    assert out["conversation"]["turns"] and out["results"]
+    assert took < 0.45, took
+    p._tool_turns_reader.join(5)
+    assert not p._tool_turns_reader.is_alive()
 
 
 def test_pack_mode_is_unchanged(with_ledger):

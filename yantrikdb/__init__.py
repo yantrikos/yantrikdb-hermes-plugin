@@ -2124,6 +2124,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # beside the main recall, and may outlive the turn that started it (engine
         # calls cannot be cancelled); while it does, later turns skip the fallback.
         self._asst_fb_reader: threading.Thread | None = None
+        # The recall tool's ledger read (0.37.0), beside the tool's main recall.
+        self._tool_turns_reader: threading.Thread | None = None
         self._asst_fb_inflight = False
 
         self._failure_count: int = 0
@@ -3060,7 +3062,8 @@ class YantrikDBMemoryProvider(MemoryProvider):
             self._maintenance_lock.release()
         for t in (
             self._prefetch_thread, self._auto_recall_worker, self._asst_fb_reader,
-            self._sync_thread, self._maintenance_thread,
+            getattr(self, "_tool_turns_reader", None), self._sync_thread,
+            self._maintenance_thread,
         ):
             if t and t.is_alive():
                 # The maintenance pass may be stuck inside the engine; the join must be
@@ -4662,6 +4665,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 else float("inf")
             )
             time_window = (start, end)
+        # 0.37.0: with a ledger, the ledger read for the `conversation` section runs
+        # on its own thread beside the main recall below (not for an evidence pack,
+        # which reads the ledger itself).
+        turns_read = None if context else self._start_tool_turns_read(
+            query, domain=args.get("domain"),
+        )
         # Cross-encoder rerank (embedded engine 0.26.0+ with the [rerank] extra).
         # This tool only: the automatic per-turn recall never reranks.
         results, reranked = self._recall_namespaces(
@@ -4838,35 +4847,59 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # 0.37.0: with a ledger, what the assistant (and tools) said, before the hits.
         # Without one (capture=user, HTTP mode) the output is exactly as before.
         turns = self._recall_tool_turns(
-            query, domain=args.get("domain"), since_ts=since_ts, until_ts=until_ts,
-            as_of=parsed_as_of,
+            query, turns_read, since_ts=since_ts, until_ts=until_ts, as_of=parsed_as_of,
         )
         if turns is not None:
             payload["conversation"] = turns
         payload["results"] = compact
         return json.dumps(payload)
 
-    def _recall_tool_turns(
-        self, query: str, *, domain: Any, since_ts: float | None,
-        until_ts: float | None, as_of: float | None,
-    ) -> dict[str, Any] | None:
-        """The recall tool's ``conversation`` section (ledger only), or ``None``.
+    def _start_tool_turns_read(self, query: str, *, domain: Any) -> dict[str, Any] | None:
+        """Start the recall tool's ledger read on its own thread; ``None`` without a ledger.
 
         Read on every call, not only on recall phrasing: the tool is an explicit
         request, and identifier questions ("which commit merged PR 412") never match
         the automatic block's phrase cue. Skipped when the call filters by ``domain``
-        (ledger turns are their own domain). ``since``/``until`` apply to the turns'
-        dates, and ``as_of`` keeps turns said at or before it. The read never
-        reinforces, and a failure costs only the section, never the hits.
+        (ledger turns are their own domain). The read never reinforces; the ledger is
+        its own store, so it runs beside the main recall, and the caller waits for it
+        in ``_recall_tool_turns``. A failure costs only the section, never the hits.
         """
         ledger = getattr(self, "_ledger", None)
         if ledger is None or domain:
             return None
+        box: dict[str, Any] = {"hits": None, "done": threading.Event()}
+
+        def read() -> None:
+            try:
+                resp = ledger.recall(query, top_k=_TOOL_TURNS_LEDGER_TOP_K, skip_reinforce=True)
+                box["hits"] = list((resp or {}).get("results") or [])
+            except Exception as e:  # noqa: BLE001 - the section never costs the hits
+                logger.debug("YantrikDB recall tool: ledger read failed: %s", e)
+            finally:
+                box["done"].set()
+
+        reader = threading.Thread(target=read, daemon=True, name="yantrikdb-recall-tool-ledger")
         try:
-            resp = ledger.recall(query, top_k=_TOOL_TURNS_LEDGER_TOP_K, skip_reinforce=True)
-            hits = list((resp or {}).get("results") or [])
-        except Exception as e:  # noqa: BLE001 - the section never costs the hits
-            logger.debug("YantrikDB recall tool: ledger read failed: %s", e)
+            reader.start()
+            self._tool_turns_reader = reader
+        except RuntimeError:  # no thread available (interpreter shutdown, limits): read inline
+            read()
+        return box
+
+    def _recall_tool_turns(
+        self, query: str, read: dict[str, Any] | None, *, since_ts: float | None,
+        until_ts: float | None, as_of: float | None,
+    ) -> dict[str, Any] | None:
+        """The recall tool's ``conversation`` section from a started read, or ``None``.
+
+        ``since``/``until`` apply to the turns' dates, and ``as_of`` keeps turns said
+        at or before it.
+        """
+        if read is None:
+            return None
+        read["done"].wait()
+        hits = read["hits"]
+        if hits is None:
             return None
         if since_ts is not None or until_ts is not None or as_of is not None:
             kept = []
