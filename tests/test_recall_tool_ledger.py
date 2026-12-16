@@ -576,3 +576,21 @@ def test_ledger_write_path_scrubs_what_the_tool_later_quotes(make_provider):
     sec = json.loads(out)["conversation"]
     assert "#444" in sec["turns"][0]["text"] and "[REDACTED:" in sec["turns"][0]["text"]
     assert _TOKEN not in out and _TOKEN[4:20] not in out
+
+
+def test_shutdown_waits_for_slow_readers_before_closing_the_ledger(provider_module, monkeypatch):
+    """Reads that miss the tool's deadline but finish within the join budget are
+    joined by teardown before the ledger's client is closed under them."""
+    monkeypatch.setattr(provider_module, "_TOOL_TURNS_DEADLINE_S", 0.05)
+    p = _provider(provider_module, _GOLDEN_MEMS)
+    led = FakeLedger([_turn_hit(0, "I merged #365, the rerank stage, as 6b351b19.")])
+    led.delay = 0.5
+    alive_at_close: list[int] = []
+    led.client = MagicMock()
+    led.client.close.side_effect = lambda: alive_at_close.append(len(p._live_tool_turns_readers()))
+    p._ledger = led
+    for _ in range(3):
+        assert "conversation" not in json.loads(_payload(p))
+    assert len(p._live_tool_turns_readers()) == 3
+    p.shutdown()
+    assert alive_at_close == [0]
