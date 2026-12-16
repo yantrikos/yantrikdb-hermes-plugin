@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -317,8 +318,131 @@ def test_ledger_read_runs_beside_the_main_recall(with_ledger):
     took = time.monotonic() - t0
     assert out["conversation"]["turns"] and out["results"]
     assert took < 0.45, took
-    p._tool_turns_reader.join(5)
-    assert not p._tool_turns_reader.is_alive()
+    for t in list(p._tool_turns_readers):
+        t.join(5)
+    assert p._live_tool_turns_readers() == []
+
+
+# --- a slow or hung ledger costs the section, never the hits ---------------------------
+
+class GatedLedger(FakeLedger):
+    """A ledger whose recall blocks until ``gate`` opens."""
+
+    def __init__(self, hits):
+        super().__init__(hits)
+        self.gate = threading.Event()
+        self.entered = threading.Event()
+        self.client = MagicMock()          # what teardown closes
+
+    def recall(self, query, **kw):
+        self.entered.set()
+        self.gate.wait(30)
+        return super().recall(query, **kw)
+
+
+@pytest.fixture
+def gated(provider_module):
+    made = []
+
+    def build():
+        p = _provider(provider_module, _GOLDEN_MEMS)
+        led = GatedLedger([_turn_hit(0, "I merged #365, the rerank stage, as 6b351b19.")])
+        p._ledger = led
+        made.append(led)
+        return p, led
+
+    yield build
+    for led in made:
+        led.gate.set()
+
+
+def test_default_deadline_is_one_second(provider_module):
+    assert provider_module._TOOL_TURNS_DEADLINE_S == 1.0
+
+
+def test_hung_ledger_read_returns_the_hits_at_the_deadline(gated, provider_module):
+    """The real 1 s deadline: a ledger that never answers costs about that, and the
+    response is the no-ledger one (hits, no `conversation`)."""
+    base = json.loads(_payload(_provider(provider_module, _GOLDEN_MEMS)))
+    p, led = gated()
+    t0 = time.monotonic()
+    out = json.loads(_payload(p))
+    took = time.monotonic() - t0
+    assert out == base and "conversation" not in out
+    assert 0.9 <= took < 1.8, took
+    # The reader is still blocked, and still known, so teardown can join it.
+    assert len(p._live_tool_turns_readers()) == 1
+    led.gate.set()
+    for t in list(p._tool_turns_readers):
+        t.join(5)
+    assert p._live_tool_turns_readers() == []
+
+
+def test_a_late_read_is_never_served_later(gated, provider_module, monkeypatch):
+    monkeypatch.setattr(provider_module, "_TOOL_TURNS_DEADLINE_S", 0.2)
+    p, led = gated()
+    assert "conversation" not in json.loads(_payload(p))
+    led.gate.set()
+    for t in list(p._tool_turns_readers):
+        t.join(5)
+    # The next call reads afresh (gate open) and gets its own section.
+    assert json.loads(_payload(p))["conversation"]["turns"]
+
+
+def test_shutdown_joins_every_live_reader_bounded(gated, provider_module, monkeypatch):
+    """Concurrent tool calls each start a reader; teardown sees all of them (none is
+    lost to a single overwritten slot) and its join is bounded while they hang."""
+    monkeypatch.setattr(provider_module, "_TOOL_TURNS_DEADLINE_S", 0.1)
+    monkeypatch.setattr(provider_module, "_SYNC_JOIN_SECS", 0.2)
+    p, led = gated()
+    calls = [threading.Thread(target=_payload, args=(p,)) for _ in range(3)]
+    for c in calls:
+        c.start()
+    for c in calls:
+        c.join(5)
+    live = p._live_tool_turns_readers()
+    assert len(live) == 3
+    t0 = time.monotonic()
+    p.shutdown()
+    assert time.monotonic() - t0 < 3.0
+    led.gate.set()
+    for t in live:
+        t.join(5)
+    assert p._live_tool_turns_readers() == []
+
+
+# --- secrets: quoted ledger text is scrubbed -------------------------------------------
+
+# A synthetic GitHub classic token, kept in two parts so repository secret scanners do
+# not see a whole one (as tests/scrub_vectors.json does).
+_TOKEN = "ghp_" + "hGvzl6LwT4HFI60n" + "VBEar0hvdodBA7GxDs1s"
+
+
+def test_quoted_turn_is_scrubbed_again_at_read_time(with_ledger):
+    """A ledger record that still holds a token (written by an older rule or under a
+    looser setting) is redacted before any of it is quoted, also inside the excerpt."""
+    p, _ = with_ledger([_turn_hit(0, f"I merged #365 (the rerank stage) with {_TOKEN} as the deploy key.")])
+    sec = json.loads(_payload(p))["conversation"]
+    text = sec["turns"][0]["text"]
+    assert _TOKEN not in json.dumps(sec) and _TOKEN[:12] not in text
+    assert "[REDACTED:" in text and "#365" in text
+
+
+def test_a_turn_the_scrubber_cannot_handle_is_not_quoted(with_ledger, provider_module):
+    p, _ = with_ledger([_turn_hit(0, "UNSCRUBBABLE: I merged #365, the rerank stage."),
+                        _turn_hit(1, "I merged #366, the rerank stage tests.")])
+    real = p._scrub
+
+    def picky(text):
+        if "UNSCRUBBABLE" in text:
+            raise provider_module.ScrubError("scrub failed: test")
+        return real(text)
+
+    p._scrub = picky
+    out = json.loads(_payload(p))
+    assert out["results"]
+    texts = [t["text"] for t in out["conversation"]["turns"]]
+    assert texts == ["I merged #366, the rerank stage tests."]
 
 
 def test_pack_mode_is_unchanged(with_ledger):
@@ -429,3 +553,26 @@ def test_capture_user_tool_output_has_no_section(make_provider):
     out = json.loads(p.handle_tool_call("yantrikdb_recall", {"query": "What did PR #444 change?"}))
     assert "conversation" not in out
     assert list(out)[-3:] == ["count", "reranked", "results"]
+
+
+@_needs_engine
+def test_ledger_write_path_scrubs_what_the_tool_later_quotes(make_provider):
+    """Ledger._write runs scrub -> derive -> clip -> write (fail closed), so the stored
+    turn already holds the placeholder; the tool quotes that, scrubbed once more."""
+    p = make_provider(capture="conversation")
+    user = "Before I sign off, list what you merged today."
+    asst = f"Done. Merged #444 (the importance lane bound) and deployed it with {_TOKEN} as the token."
+    p.sync_turn(user, asst, session_id="S1",
+                messages=[{"role": "user", "content": user}, {"role": "assistant", "content": asst}])
+    for _ in range(3):
+        t = p._sync_thread
+        if t is not None:
+            t.join(30)
+    stored = p._ledger.recall("what did you merge, #444", top_k=20, skip_reinforce=True)["results"]
+    stored_asst = [r for r in stored if (r.get("metadata") or {}).get("role") == "assistant"]
+    assert stored_asst and all(_TOKEN not in (r["text"] or "") for r in stored)
+    assert "[REDACTED:" in stored_asst[0]["text"]
+    out = p.handle_tool_call("yantrikdb_recall", {"query": "What did PR #444 change?"})
+    sec = json.loads(out)["conversation"]
+    assert "#444" in sec["turns"][0]["text"] and "[REDACTED:" in sec["turns"][0]["text"]
+    assert _TOKEN not in out and _TOKEN[4:20] not in out
