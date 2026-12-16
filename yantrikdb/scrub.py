@@ -31,14 +31,18 @@ Hex is an encoding, not a classification: a commit SHA and an old 40-hex
 token look the same. In ``hex_mode="cue"`` a 32+ hex string survives next to
 a hash cue (``commit``, ``sha256:``, ``digest``, ``oid``, git operations), as
 a ``sha256sum``-style line, inside a URL path, or (0.37.0) in git context: a
-git word earlier on its line (``#123``, ``PR``, ``branch``, ``tag``,
-``release``, ``version``, ``fixes``, ``squash``, ``/commit/``) with no secret
-word (``token``, ``key``, ``secret``, ``password``, ``auth``, ``DEPLOY_KEY``,
-...) near it on that line. Every other one is redacted as ``ambiguous_hex``.
-``hex_mode="strict"`` redacts all 32+ hex. Short SHAs (under 32 characters)
-are never touched. A secret written as bare hex in git context with no
-secret word near it ("branch prod -> <hex>") is kept: that is the cost of
-keeping commit ids, and ``strict`` is the setting that does not pay it.
+40- or 64-character hex (a SHA-1/SHA-256 shape, no ``0x``) with a git word
+earlier on its line (``#123``, ``PR``, ``branch``, ``tag``, ``release``,
+``version``, ``fixes``, ``squash``, ``/commit/``), no assignment label right
+before it (``value:``, ``id=``; git words such as ``landed:`` excepted), no
+secret word (``token``, ``key``, ``secret``, ``password``, ``auth``,
+``DEPLOY_KEY``, ...) near it and no handling word (``do not share``,
+``confidential``, ``sensitive``, ``rotate``) on its line. Every other one is
+redacted as ``ambiguous_hex``. ``hex_mode="strict"`` redacts all 32+ hex.
+Short SHAs (under 32 characters) are never touched. A 40/64-hex secret written
+bare in git context with none of those words ("branch prod -> <hex>") is kept:
+that is the cost of keeping commit ids, and ``strict`` is the setting that does
+not pay it.
 
 Once a value is found anywhere, every other occurrence of it (8+ characters)
 is redacted too, so a secret named once in an assignment does not survive
@@ -643,6 +647,24 @@ _SECRET_NEAR = re.compile(
 _SLASH_TOKEN = re.compile(r"[^\s\"'(),;]*/[^\s\"'(),;]*")
 _GIT_WINDOW = 64
 _SECRET_AFTER = 32
+# Only commit-id shapes get the git-context rule: SHA-1 (40) and SHA-256 (64) hex,
+# never 0x-prefixed (that is how keys and addresses are written, not git ids). A 32-hex
+# value (an MD5 or a 128-bit token) still needs a real hash cue.
+_GIT_HEX_LENGTHS = (40, 64)
+# An assignment label right before the hex ("value: <hex>", "id=<hex>") labels the
+# value as data, not as a commit: the git-context rule does not apply unless the label
+# is itself a git word ("landed: <sha>", "tag: <sha>"; hash cues such as "sha:" are
+# _HASH_CUE's). The label is a word that starts with a letter, so "PR 412: <sha>" and
+# "version 0.36.0 = <sha>" are not labels.
+_ASSIGN_LABEL = re.compile(r"(?<!\w)([A-Za-z_]\w*)\s*[:=]\s*$")
+_GIT_LABEL_OK = re.compile(
+    r"(?i:landed|merged?|squash(?:ed)?|released?|releases|tag(?:ged|s)?|branch(?:es)?|version|tip|head)"
+)
+# Handling words anywhere on the hex's line: the writer is saying the value is secret.
+_HANDLING = re.compile(
+    r"(?i)(?<![A-Za-z])(?:(?:do\s+not|don'?t|never)\s+share|confidential|sensitive|"
+    r"rotat(?:e|ed|es|ing|ion))(?![A-Za-z])"
+)
 
 
 _URL_LOOKBACK = 2048
@@ -674,7 +696,10 @@ def _hex_has_cue(text: str, s: int, e: int) -> bool:
 
 
 def _hex_in_git_context(text: str, s: int, e: int) -> bool:
-    """A git word before the hex on its line, and no secret word around it (see _GIT_CUE)."""
+    """A 40/64-hex commit id with a git word before it on its line, no assignment label
+    right before it, and no secret or handling word around it (see _GIT_CUE)."""
+    if e - s not in _GIT_HEX_LENGTHS or text[s : s + 2].lower() == "0x":
+        return False  # wrong shape, or 0x-prefixed (s is the match start, 0x included)
     line_start = text.rfind("\n", 0, s) + 1
     line_end = text.find("\n", e)
     if line_end == -1:
@@ -682,9 +707,14 @@ def _hex_in_git_context(text: str, s: int, e: int) -> bool:
     before = text[max(line_start, s - _GIT_WINDOW) : s]
     if not _GIT_CUE.search(before):
         return False
+    label = _ASSIGN_LABEL.search(before)
+    if label and not _GIT_LABEL_OK.fullmatch(label.group(1)):
+        return False
     after = text[e : min(line_end, e + _SECRET_AFTER)]
     before, after = _SLASH_TOKEN.sub(" ", before), _SLASH_TOKEN.sub(" ", after)
-    return not (_SECRET_NEAR.search(before) or _SECRET_NEAR.search(after))
+    if _SECRET_NEAR.search(before) or _SECRET_NEAR.search(after):
+        return False
+    return not _HANDLING.search(_SLASH_TOKEN.sub(" ", text[line_start:line_end]))
 
 
 # ---------------------------------------------------------------------------

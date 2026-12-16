@@ -2395,10 +2395,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     "replaced by [REDACTED:<kind>] before anything is stored; "
                     "this cannot be turned off. This setting only decides long "
                     "hex strings: 'cue' (default) keeps one next to a hash cue "
-                    "such as 'commit' or 'sha256:', or in git context (PR #, "
-                    "branch, tag, release on its line, no secret word near it), "
-                    "and redacts the rest; 'strict' redacts all of them, commit "
-                    "SHAs included."
+                    "such as 'commit' or 'sha256:', or a 40/64-hex commit id in "
+                    "git context (PR #, branch, tag, release on its line, no "
+                    "secret word near it), and redacts the rest; 'strict' redacts "
+                    "all of them, commit SHAs included."
                 ),
                 "default": "cue",
                 "env_var": "YANTRIKDB_SCRUB_HEX_MODE",

@@ -269,9 +269,10 @@ class YantrikDBConfig:
     # turns scrubbing off. This knob only decides long hex:
     #
     #   "cue" (default) — hex next to a hash cue (``commit``, ``sha256:``,
-    #       git operations), or in git context (``PR #12``, ``branch``,
-    #       ``tag``, ``release`` earlier on its line, no secret word near it;
-    #       0.37.0) is kept; every other 32+ hex value is redacted.
+    #       git operations), or a 40/64-hex commit id in git context (``PR #12``,
+    #       ``branch``, ``tag``, ``release`` earlier on its line; no assignment
+    #       label right before it, no secret or handling word near it; 0.37.0)
+    #       is kept; every other 32+ hex value is redacted.
     #   "strict"        — all 32+ hex is redacted, commit SHAs included.
     #
     # An unrecognised value is read as "strict": a typo must not weaken it.
