@@ -311,15 +311,25 @@ def test_recall_without_context_is_byte_identical(provider_module, monkeypatch, 
         raise AssertionError("the pack ran without `context`")
 
     monkeypatch.setattr(_pack(provider_module), "build_pack", _no_pack)
-    assert p._do_recall({"query": "staging host"}) == _GOLDEN
+    # 0.37.0: `scores` only with explain=true; with it the response is the golden one.
+    default = _without_scores(_GOLDEN)
+    assert p._do_recall({"query": "staging host", "explain": True}) == _GOLDEN
+    assert p._do_recall({"query": "staging host"}) == default
     # budget_chars alone does nothing, and neither does an explicit null context.
-    assert p._do_recall({"query": "staging host", "budget_chars": 2000}) == _GOLDEN
-    assert p._do_recall({"query": "staging host", "context": None}) == _GOLDEN
+    assert p._do_recall({"query": "staging host", "budget_chars": 2000}) == default
+    assert p._do_recall({"query": "staging host", "context": None}) == default
     # Through the dispatcher the envelope adds its own keys only.
     env = json.loads(p.handle_tool_call("yantrikdb_recall", {"query": "staging host"}))
     for k in ("status", "ok", "tool", "ts"):
         env.pop(k)
-    assert json.dumps(env) == _GOLDEN
+    assert json.dumps(env) == default
+
+
+def _without_scores(payload: str) -> str:
+    d = json.loads(payload)
+    for r in d["results"]:
+        del r["scores"]
+    return json.dumps(d)
 
 
 def test_bad_context_is_an_error(provider_module, tmp_path):

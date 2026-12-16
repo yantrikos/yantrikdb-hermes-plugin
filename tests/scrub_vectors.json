@@ -2733,6 +2733,46 @@
    "id": "id_was_no_cue",
    "text": "The id was 9fceb02d0ae598e95dc970b74767f19372d61af8 in that row.",
    "cue_kept": false
+  },
+  {
+   "id": "git_pr_branch_arrow",
+   "text": "PR #425 \"pin fact_key_heads\" (branch fix/fact-key-heads-index) -> 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": true
+  },
+  {
+   "id": "git_tag",
+   "text": "tag v0.36.0 points at 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": true
+  },
+  {
+   "id": "git_word_with_secret_word",
+   "text": "release token 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": false
+  },
+  {
+   "id": "git_env_name_secret",
+   "text": "PR #12 set CACHE_KEY 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": false
+  },
+  {
+   "id": "arrow_alone_is_no_cue",
+   "text": "user42 -> 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": false
+  },
+  {
+   "id": "git_context_32_hex_needs_hash_cue",
+   "text": "PR #425 (branch fix/x) -> d41d8cd98f00b204e9800998ecf8427e",
+   "cue_kept": false
+  },
+  {
+   "id": "git_context_assignment_label",
+   "text": "PR #12 value: 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": false
+  },
+  {
+   "id": "git_context_handling_word",
+   "text": "release 0.36.0 -> 9fceb02d0ae598e95dc970b74767f19372d61af8  # do not share",
+   "cue_kept": false
   }
  ],
  "short_sha": [

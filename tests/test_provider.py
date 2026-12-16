@@ -1873,7 +1873,8 @@ class TestRecallScoreBreakdown:
     / recency / importance / graph_proximity / valence_multiplier components
     AND a `contributions` sub-dict that sums to the final `score`. v0.4.17
     plumbs this through unchanged so the agent can see why a result ranked
-    where it did. Pre-v0.4.17 the plugin silently dropped it.
+    where it did. Pre-v0.4.17 the plugin silently dropped it. Since 0.37.0 it
+    is returned only with `explain: true` (about 336 characters a hit).
     """
 
     def test_scores_passthrough(self, provider, mock_client):
@@ -1899,7 +1900,7 @@ class TestRecallScoreBreakdown:
                 "why_retrieved": ["high similarity"],
             }],
         }
-        out = provider.handle_tool_call("yantrikdb_recall", {"query": "x"})
+        out = provider.handle_tool_call("yantrikdb_recall", {"query": "x", "explain": True})
         result = json.loads(out)["results"][0]
         assert "scores" in result, "scores must survive plugin compaction"
         assert result["scores"]["similarity"] == 0.78
@@ -1913,10 +1914,30 @@ class TestRecallScoreBreakdown:
         mock_client.recall.return_value = {
             "results": [{"rid": "r1", "text": "fact", "score": 0.9}],
         }
-        out = provider.handle_tool_call("yantrikdb_recall", {"query": "x"})
+        out = provider.handle_tool_call("yantrikdb_recall", {"query": "x", "explain": True})
         result = json.loads(out)["results"][0]
         assert "scores" in result
         assert result["scores"] is None
+
+    @pytest.mark.parametrize("explain", [None, False, "false", "no", 0, ""])
+    def test_scores_left_out_by_default(self, provider, mock_client, explain):
+        mock_client.recall.return_value = {
+            "results": [{"rid": "r1", "text": "fact", "score": 0.9,
+                         "scores": {"similarity": 0.78}}],
+        }
+        args = {"query": "x"} if explain is None else {"query": "x", "explain": explain}
+        result = json.loads(provider.handle_tool_call("yantrikdb_recall", args))["results"][0]
+        assert "scores" not in result
+        assert result["score"] == 0.9            # the final score stays
+
+    @pytest.mark.parametrize("explain", [True, "true", "True", 1, "yes"])
+    def test_explain_spellings(self, provider, mock_client, explain):
+        mock_client.recall.return_value = {
+            "results": [{"rid": "r1", "text": "fact", "score": 0.9,
+                         "scores": {"similarity": 0.78}}],
+        }
+        out = provider.handle_tool_call("yantrikdb_recall", {"query": "x", "explain": explain})
+        assert json.loads(out)["results"][0]["scores"] == {"similarity": 0.78}
 
 
 # ---------------------------------------------------------------------------

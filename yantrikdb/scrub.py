@@ -30,9 +30,19 @@ the placeholder:
 Hex is an encoding, not a classification: a commit SHA and an old 40-hex
 token look the same. In ``hex_mode="cue"`` a 32+ hex string survives next to
 a hash cue (``commit``, ``sha256:``, ``digest``, ``oid``, git operations), as
-a ``sha256sum``-style line, or inside a URL path. Every other one is
+a ``sha256sum``-style line, inside a URL path, or (0.37.0) in git context: a
+40- or 64-character hex (a SHA-1/SHA-256 shape, no ``0x``) with a git word
+earlier on its line (``#123``, ``PR``, ``branch``, ``tag``, ``release``,
+``version``, ``fixes``, ``squash``, ``/commit/``), no assignment label right
+before it (``value:``, ``id=``; git words such as ``landed:`` excepted), no
+secret word (``token``, ``key``, ``secret``, ``password``, ``auth``,
+``DEPLOY_KEY``, ...) near it and no handling word (``do not share``,
+``confidential``, ``sensitive``, ``rotate``) on its line. Every other one is
 redacted as ``ambiguous_hex``. ``hex_mode="strict"`` redacts all 32+ hex.
-Short SHAs (under 32 characters) are never touched.
+Short SHAs (under 32 characters) are never touched. A 40/64-hex secret written
+bare in git context with none of those words ("branch prod -> <hex>") is kept:
+that is the cost of keeping commit ids, and ``strict`` is the setting that does
+not pay it.
 
 Once a value is found anywhere, every other occurrence of it (8+ characters)
 is redacted too, so a secret named once in an assignment does not survive
@@ -609,6 +619,52 @@ _HASH_CUE = re.compile(
     r"\W{0,5}(?:(?:is|was|as|at|to|now)\W{1,2}){0,2}$"
 )
 _CUE_WINDOW = 28
+# Git context (0.37.0): a 32+ hex string with a git word earlier on its line, within
+# _GIT_WINDOW characters, is a commit id ("PR #425 ... (branch fix/x) -> <sha>",
+# "tag v0.36.0 points at <sha>"), unless a secret word is in that window or within
+# _SECRET_AFTER characters after it on the line. No-cue merge SHAs in memory notes
+# went 8/8 -> 0/8 at 0.35.0 because of the redaction this narrows. A bare arrow is
+# not a git word: "user42 -> <md5>" maps a name to a hash as often as a ref to a commit.
+_GIT_CUE = re.compile(
+    r"#\d+(?!\w)|/commits?/"
+    r"|(?<![A-Za-z])(?i:branch(?:es)?|tag(?:ged|s)?|releases?|released|version|PRs?|pull request|"
+    r"fix(?:e[sd])?|squash(?:ed)?)(?![A-Za-z])"
+)
+# Secret words: a word or the first part of a name (token, api-key, api_key_id), the
+# last part of an UPPER_CASE name (DEPLOY_KEY, GH_PAT) or of a camelCase one
+# (accessToken). The last part of a lower_snake name (fact_key, cache_key) is a code
+# identifier and does not count.
+_SECRET_NEAR = re.compile(
+    r"(?<![A-Za-z0-9_])(?i:pass(?:word|wd|phrase|code)?s?|pwd|secrets?|tokens?|keys?|api[_-]?keys?|"
+    r"auth(?:orization|entication)?|bearer|creds?|credentials?|cookies?|sessions?|private|signing|hmac|"
+    r"salt|nonce|otp|ghp|gho|ghs|ghu|ghr|github_pat|pat)(?![a-z])"
+    r"|(?<=[_-])(?:PASS(?:WORD|WD|PHRASE|CODE)?S?|PWD|SECRETS?|TOKENS?|KEYS?|APIKEY|AUTH|BEARER|CREDS?|"
+    r"CREDENTIALS?|COOKIES?|SESSION|PRIVATE|SIGNING|HMAC|SALT|NONCE|OTP|PAT)(?![A-Za-z])"
+    r"|(?<=[a-z])(?:Pass(?:word|wd)?|Secrets?|Tokens?|Keys?|Auth|Creds?|Credentials?|Cookies?|Pat)(?![a-z])"
+)
+# A ref, path or URL (fix/fact-key-heads, github.com/o/r/commit/) names a thing; it does
+# not label the value, so its words are neither git cues' secret vetoes nor secret words.
+_SLASH_TOKEN = re.compile(r"[^\s\"'(),;]*/[^\s\"'(),;]*")
+_GIT_WINDOW = 64
+_SECRET_AFTER = 32
+# Only commit-id shapes get the git-context rule: SHA-1 (40) and SHA-256 (64) hex,
+# never 0x-prefixed (that is how keys and addresses are written, not git ids). A 32-hex
+# value (an MD5 or a 128-bit token) still needs a real hash cue.
+_GIT_HEX_LENGTHS = (40, 64)
+# An assignment label right before the hex ("value: <hex>", "id=<hex>") labels the
+# value as data, not as a commit: the git-context rule does not apply unless the label
+# is itself a git word ("landed: <sha>", "tag: <sha>"; hash cues such as "sha:" are
+# _HASH_CUE's). The label is a word that starts with a letter, so "PR 412: <sha>" and
+# "version 0.36.0 = <sha>" are not labels.
+_ASSIGN_LABEL = re.compile(r"(?<!\w)([A-Za-z_]\w*)\s*[:=]\s*$")
+_GIT_LABEL_OK = re.compile(
+    r"(?i:landed|merged?|squash(?:ed)?|released?|releases|tag(?:ged|s)?|branch(?:es)?|version|tip|head)"
+)
+# Handling words anywhere on the hex's line: the writer is saying the value is secret.
+_HANDLING = re.compile(
+    r"(?i)(?<![A-Za-z])(?:(?:do\s+not|don'?t|never)\s+share|confidential|sensitive|"
+    r"rotat(?:e|ed|es|ing|ion))(?![A-Za-z])"
+)
 
 
 _URL_LOOKBACK = 2048
@@ -636,7 +692,29 @@ def _is_sum_line(text: str, s: int, e: int) -> bool:
 def _hex_has_cue(text: str, s: int, e: int) -> bool:
     if _in_url_path(text, s) or _is_sum_line(text, s, e):
         return True
-    return bool(_HASH_CUE.search(text[max(0, s - _CUE_WINDOW) : s]))
+    return bool(_HASH_CUE.search(text[max(0, s - _CUE_WINDOW) : s])) or _hex_in_git_context(text, s, e)
+
+
+def _hex_in_git_context(text: str, s: int, e: int) -> bool:
+    """A 40/64-hex commit id with a git word before it on its line, no assignment label
+    right before it, and no secret or handling word around it (see _GIT_CUE)."""
+    if e - s not in _GIT_HEX_LENGTHS or text[s : s + 2].lower() == "0x":
+        return False  # wrong shape, or 0x-prefixed (s is the match start, 0x included)
+    line_start = text.rfind("\n", 0, s) + 1
+    line_end = text.find("\n", e)
+    if line_end == -1:
+        line_end = len(text)
+    before = text[max(line_start, s - _GIT_WINDOW) : s]
+    if not _GIT_CUE.search(before):
+        return False
+    label = _ASSIGN_LABEL.search(before)
+    if label and not _GIT_LABEL_OK.fullmatch(label.group(1)):
+        return False
+    after = text[e : min(line_end, e + _SECRET_AFTER)]
+    before, after = _SLASH_TOKEN.sub(" ", before), _SLASH_TOKEN.sub(" ", after)
+    if _SECRET_NEAR.search(before) or _SECRET_NEAR.search(after):
+        return False
+    return not _HANDLING.search(_SLASH_TOKEN.sub(" ", text[line_start:line_end]))
 
 
 # ---------------------------------------------------------------------------
