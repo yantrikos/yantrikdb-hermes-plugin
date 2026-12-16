@@ -30,9 +30,15 @@ the placeholder:
 Hex is an encoding, not a classification: a commit SHA and an old 40-hex
 token look the same. In ``hex_mode="cue"`` a 32+ hex string survives next to
 a hash cue (``commit``, ``sha256:``, ``digest``, ``oid``, git operations), as
-a ``sha256sum``-style line, or inside a URL path. Every other one is
-redacted as ``ambiguous_hex``. ``hex_mode="strict"`` redacts all 32+ hex.
-Short SHAs (under 32 characters) are never touched.
+a ``sha256sum``-style line, inside a URL path, or (0.37.0) in git context: a
+git word earlier on its line (``#123``, ``PR``, ``branch``, ``tag``,
+``release``, ``version``, ``fixes``, ``squash``, ``/commit/``) with no secret
+word (``token``, ``key``, ``secret``, ``password``, ``auth``, ``DEPLOY_KEY``,
+...) near it on that line. Every other one is redacted as ``ambiguous_hex``.
+``hex_mode="strict"`` redacts all 32+ hex. Short SHAs (under 32 characters)
+are never touched. A secret written as bare hex in git context with no
+secret word near it ("branch prod -> <hex>") is kept: that is the cost of
+keeping commit ids, and ``strict`` is the setting that does not pay it.
 
 Once a value is found anywhere, every other occurrence of it (8+ characters)
 is redacted too, so a secret named once in an assignment does not survive
@@ -609,6 +615,34 @@ _HASH_CUE = re.compile(
     r"\W{0,5}(?:(?:is|was|as|at|to|now)\W{1,2}){0,2}$"
 )
 _CUE_WINDOW = 28
+# Git context (0.37.0): a 32+ hex string with a git word earlier on its line, within
+# _GIT_WINDOW characters, is a commit id ("PR #425 ... (branch fix/x) -> <sha>",
+# "tag v0.36.0 points at <sha>"), unless a secret word is in that window or within
+# _SECRET_AFTER characters after it on the line. No-cue merge SHAs in memory notes
+# went 8/8 -> 0/8 at 0.35.0 because of the redaction this narrows. A bare arrow is
+# not a git word: "user42 -> <md5>" maps a name to a hash as often as a ref to a commit.
+_GIT_CUE = re.compile(
+    r"#\d+(?!\w)|/commits?/"
+    r"|(?<![A-Za-z])(?i:branch(?:es)?|tag(?:ged|s)?|releases?|released|version|PRs?|pull request|"
+    r"fix(?:e[sd])?|squash(?:ed)?)(?![A-Za-z])"
+)
+# Secret words: a word or the first part of a name (token, api-key, api_key_id), the
+# last part of an UPPER_CASE name (DEPLOY_KEY, GH_PAT) or of a camelCase one
+# (accessToken). The last part of a lower_snake name (fact_key, cache_key) is a code
+# identifier and does not count.
+_SECRET_NEAR = re.compile(
+    r"(?<![A-Za-z0-9_])(?i:pass(?:word|wd|phrase|code)?s?|pwd|secrets?|tokens?|keys?|api[_-]?keys?|"
+    r"auth(?:orization|entication)?|bearer|creds?|credentials?|cookies?|sessions?|private|signing|hmac|"
+    r"salt|nonce|otp|ghp|gho|ghs|ghu|ghr|github_pat|pat)(?![a-z])"
+    r"|(?<=[_-])(?:PASS(?:WORD|WD|PHRASE|CODE)?S?|PWD|SECRETS?|TOKENS?|KEYS?|APIKEY|AUTH|BEARER|CREDS?|"
+    r"CREDENTIALS?|COOKIES?|SESSION|PRIVATE|SIGNING|HMAC|SALT|NONCE|OTP|PAT)(?![A-Za-z])"
+    r"|(?<=[a-z])(?:Pass(?:word|wd)?|Secrets?|Tokens?|Keys?|Auth|Creds?|Credentials?|Cookies?|Pat)(?![a-z])"
+)
+# A ref, path or URL (fix/fact-key-heads, github.com/o/r/commit/) names a thing; it does
+# not label the value, so its words are neither git cues' secret vetoes nor secret words.
+_SLASH_TOKEN = re.compile(r"[^\s\"'(),;]*/[^\s\"'(),;]*")
+_GIT_WINDOW = 64
+_SECRET_AFTER = 32
 
 
 _URL_LOOKBACK = 2048
@@ -636,7 +670,21 @@ def _is_sum_line(text: str, s: int, e: int) -> bool:
 def _hex_has_cue(text: str, s: int, e: int) -> bool:
     if _in_url_path(text, s) or _is_sum_line(text, s, e):
         return True
-    return bool(_HASH_CUE.search(text[max(0, s - _CUE_WINDOW) : s]))
+    return bool(_HASH_CUE.search(text[max(0, s - _CUE_WINDOW) : s])) or _hex_in_git_context(text, s, e)
+
+
+def _hex_in_git_context(text: str, s: int, e: int) -> bool:
+    """A git word before the hex on its line, and no secret word around it (see _GIT_CUE)."""
+    line_start = text.rfind("\n", 0, s) + 1
+    line_end = text.find("\n", e)
+    if line_end == -1:
+        line_end = len(text)
+    before = text[max(line_start, s - _GIT_WINDOW) : s]
+    if not _GIT_CUE.search(before):
+        return False
+    after = text[e : min(line_end, e + _SECRET_AFTER)]
+    before, after = _SLASH_TOKEN.sub(" ", before), _SLASH_TOKEN.sub(" ", after)
+    return not (_SECRET_NEAR.search(before) or _SECRET_NEAR.search(after))
 
 
 # ---------------------------------------------------------------------------
