@@ -252,7 +252,8 @@ _ASST_FB_SEP = "\n\n"
 # capture=conversation|full in embedded mode). The main store already holds the user
 # turn at every capture level but off, so the section quotes the other speakers:
 # assistant replies (and tool output at full), which the tool could not reach before
-# (assistant-stated identifiers: 0/24 on the identifier bisect set). At most
+# (assistant-stated identifiers: 3/24 on the identifier bisect set, all three through
+# memory notes that repeat the number). At most
 # _TOOL_TURNS_MAX turns, each a query-focused verbatim excerpt of at most
 # _TOOL_TURNS_HIT_CHARS, and the whole section as serialized JSON (note, labels and
 # escapes included) at most _TOOL_TURNS_TOTAL_CHARS. 2,000 is a quarter of an
@@ -4817,7 +4818,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 # `contributions` that sum to the final score. Since 0.37.0 only
                 # with explain=true: at about 336 characters a hit it was the
                 # largest field after the text, and a host that cuts the tool
-                # result at 8,000 characters saw 6.3 hits instead of 8.2.
+                # result at 8,000 characters saw 6.3 hits instead of 8.0.
                 hit["scores"] = r.get("scores")
             compact.append({
                 **hit,

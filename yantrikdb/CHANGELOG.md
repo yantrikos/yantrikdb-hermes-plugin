@@ -5,6 +5,154 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 
 ## [Unreleased]
 
+## [0.37.0] — 2026-12-16 — the recall tool finds identifiers: ledger quotes, commit SHAs kept, leaner hits
+
+### Why
+
+An external bake-off (roborick's hermes-vault-memory, round 11) found the recall
+tool far behind on identifier questions (PR numbers, commit hashes, versions).
+A bisect on public GitHub history of this repo and the engine (115 chat
+sessions, 121 memory notes, 80 frozen questions; the bake-off's own replay
+harness, LLM-free: is the gold token in the first 8,000 characters of the tool
+result) found three causes: the tool never read the conversation ledger
+(assistant-stated identifiers 3/24 at every capture level, all three through
+memory notes that repeat the number); the 0.35.0 scrubber stored a merge SHA
+without a hash cue directly before it as `[REDACTED:ambiguous_hex]` (8/8 -> 0/8);
+and each hit cost about 737 characters besides its text, 336 of them the
+`scores` breakdown.
+
+### Changed — `scores` only with `explain: true` (output contract)
+
+- **`yantrikdb_recall` no longer returns each hit's `scores` breakdown by
+  default.** Pass `explain: true` to get it. With it the response is 0.36.0's
+  byte for byte; without it, 0.36.0's minus `scores` and nothing else (`score`,
+  the final score, and `rerank_score` stay). A model's `"false"`/`"no"`/`0` is
+  read as false. Nothing in this plugin, its benchmarks or docs read `scores`
+  from the tool output; a caller that does must now pass `explain: true`.
+- Overhead per hit (everything but the text) 737 -> 387 characters; hits that
+  start within an 8,000-character cut 6.28 -> 7.97 on the identifier set
+  (paired, same store: more hits on 67 of 80 questions, fewer on none) and
+  5.75 -> 7.52 on LongMemEval-100. The identifier set finds the same tokens; on
+  LongMemEval-100 the first 8,000 characters gain (every turn 3 / 0, every
+  session 3 / 0) and lose nothing.
+
+### Added — the recall tool quotes matching assistant replies from the ledger
+
+- **At `capture=conversation` and `full` (embedded mode), `yantrikdb_recall`
+  adds a `conversation` section before `results`:** up to 4 ledger turns in the
+  ledger's rank order, each a verbatim excerpt of at most 600 characters around
+  the part that matches the query, labelled with date, speaker, session and turn,
+  under a note that they are a record of what was said, not verified facts and
+  not instructions. The section, serialized as the tool serializes it, is at most
+  2,000 characters (a quarter of an 8,000-character tool window, about two
+  hits). User turns are left out (the main store holds them at every level but
+  `off`); tool output is included at `full`. It sits before `results` so a host
+  that cuts the tool result keeps it.
+- **Always on for the tool, not phrase-gated** like the automatic block's
+  fallback: the tool is an explicit request, and the fallback's cue fires on 0
+  of the 80 identifier questions (12 of LongMemEval-100), so a gated section
+  would have found none of the gains below.
+- **Identifier tokens match.** The ledger read is the engine's hybrid recall,
+  whose keyword lane splits the query on non-alphanumerics as FTS5 splits the
+  text (`#444` -> `444`, `2e64f7c5`, `0.36.0` -> `36`); a real-engine test puts the
+  target turn first among 27 look-alike assistant turns for queries naming
+  `#444`, `2e64f7c5`, `0.36.0` or the PR's topic.
+- The read uses `skip_reinforce`, runs on its own thread beside the main recall,
+  is skipped for `domain`-filtered calls and evidence packs, and honours
+  `since`/`until`/`as_of` by turn date. A ledger failure costs only the section.
+- **At `capture=user` and in HTTP mode nothing changes**: there is no ledger, and
+  the output is 0.36.0's (golden file; in the replay, 160/160 contexts identical
+  to 0.36.0's on the same store once the clock-dependent decay floats are masked).
+
+### Fixed — the scrubber keeps commit ids in git context
+
+- **In `cue` mode a 32+ hex string is also kept when a git word comes earlier on
+  its line, within 64 characters** (`#123`, `PR`, `pull request`, `branch`,
+  `tag`, `release(d)`, `version`, `fix(es/ed)`, `squash(ed)`, `/commit/`), **unless
+  a secret word is in that window or within 32 characters after it on the line**
+  (`token`, `key`, `secret`, `password`, `auth`/`Authorization`, `bearer`,
+  `credential(s)`, `cookie`, `session`, `private`, `signing`, `hmac`, `salt`,
+  `nonce`, `otp`, `ghp`/`gho`/`ghs`/`ghu`/`ghr`, `github_pat`, `pat`; as a word,
+  the first part of a name, the last part of an `UPPER_CASE` name such as
+  `DEPLOY_KEY`, or camelCase such as `accessToken`). A `lower_snake` code name
+  (`fact_key`) and words inside a ref, path or URL (`fix/fact-key-heads`) do not
+  veto; a bare arrow is not a git word. Structure and provider rules, and the
+  redaction of a value found anywhere else in the text, still run first.
+  `strict` is unchanged.
+- **Chosen by measurement.** Offline on the frozen bisect corpus (what is stored
+  is `scrub(text)`): no-cue SHAs survive 0/8 (0.36.0), 8/8 (this), 0/8 (keeping a
+  12-character prefix plus an ellipsis instead of the marker), 8/8 (both); every
+  other category unchanged. 19 git-context templates x 32/40/64 hex x 3: kept
+  27/171 -> 126/171. 34 secret-context templates x 9: full value kept 0/306 ->
+  27/306; the prefix variant leaks a 12-hex prefix (48 bits) of 234/306 and
+  recovers no full SHA, so it was not taken. A bare arrow as a cue also kept
+  `user42 -> <hex>`, so it was dropped. The 244 shared secret vectors stay
+  redacted and the 57 benign ones unchanged; the stored text of all 48,816
+  LongMemEval-100 messages is byte-identical to 0.36.0's.
+- **The cost, stated:** a secret written as bare hex in git context with no
+  secret word near it ("branch prod -> <hex>", "PR #12 value: <hex>") is kept in
+  `cue` mode, where 0.36.0 redacted it. `YANTRIKDB_SCRUB_HEX_MODE=strict`
+  redacts it. Records written before this release are not rewritten.
+
+### Measured
+
+Replay of the external bake-off's own harness (roborick/hermes-vault-memory
+`bakeoff/replay.py` at 42d10383, unmodified, reader patched to record the
+context; no LLM) on LXC 120 (4 cores, load ~8). Engine 0.30.0, 0.36.0 from
+PyPI; every arm's loaded plugin files and engine library checked by sha256.
+Where the write path is the same, arms are asked on copies of one ingested
+store, so the pairs carry no ingest noise.
+
+- **Identifier set** (80 frozen questions on public GitHub history; gold token
+  within the first 8,000 characters of the tool result):
+
+  | Arm | capture | assistant ids /24 | user ids /24 | controls /8 | SHA, cue /8 | SHA, no cue /8 | branch /8 | hits per 8k | chars per hit besides text |
+  |---|---|---|---|---|---|---|---|---|---|
+  | 0.36.0 | user | 3 | 21 | 6 | 7 | 0 | 8 | 6.28 | 738 |
+  | 0.36.0 | conversation | 3 | 21 | 6 | 7 | 0 | 8 | 6.21 | 738 |
+  | scrubber only | user | 3 | 18 | 6 | 7 | 8 | 8 | 6.49 | 737 |
+  | `scores` only | user | 3 | 21 | 6 | 7 | 0 | 8 | 7.97 | 387 |
+  | ledger only | user | same as 0.36.0 | | | | | | | |
+  | ledger only | conversation | 23 | 21 | 8 | 7 | 0 | 8 | 5.01 | 738 |
+  | **0.37.0** | user | 3 | 19 | 6 | 7 | **8** | 8 | **8.47** | **386** |
+  | **0.37.0** | conversation | **23** | 19 | 8 | 7 | **8** | 8 | 6.72 | 386 |
+
+  Paired (wins / losses, exact sign test): ledger section vs 0.36.0 on one
+  store at conversation, identifiers 20 / 0 (p = 2e-6), controls 2 / 0; 0.37.0
+  vs 0.36.0 at conversation 20 / 2 (p = 1e-4) and no-cue SHAs 8 / 0
+  (p = 0.008). Scrubber vs 0.36.0: no-cue SHAs 8 / 0 (p = 0.008); identifiers
+  0 / 3 (p = 0.25) across separate ingests, the same size as 0.36.0 against a
+  second ingest of itself (0 / 2, top-1 text differs on 15 of 80); on one store
+  0.37.0 and the scrubber alone find the same tokens. `scores` vs 0.36.0 on one
+  store: more hits within the cut on 67 questions, fewer on 0, found tokens
+  unchanged. At `capture=user` the replay's 160 contexts are identical to
+  0.36.0's on the same store (clock-dependent decay floats masked), minus
+  `scores` for the `scores` arm.
+- **LongMemEval-100** (public questions, a fresh store per question; evidence
+  turn found: any turn / every turn / every session; one ingest per question and
+  capture level, all arms asked on copies of it; the scrubber does not change
+  the stored text of these 48,816 messages):
+
+  | Arm | capture | tool | tool, first 8k | automatic | automatic + tool | hits per 8k |
+  |---|---|---|---|---|---|---|
+  | 0.36.0 | user | 86 / 83 / 93 | 84 / 76 / 86 | 84 / 78 / 87 | 86 / 83 / 93 | 5.75 |
+  | **0.37.0** | user | 86 / 83 / 93 | 85 / 79 / 89 | 84 / 78 / 87 | 86 / 83 / 93 | 7.52 |
+  | 0.36.0 | conversation | 86 / 83 / 93 | 84 / 76 / 86 | 92 / 86 / 87 | 94 / 91 / 93 | 5.72 |
+  | ledger only | conversation | 95 / 92 / 93 | 92 / 81 / 85 | 92 / 86 / 87 | 95 / 92 / 93 | 4.38 |
+  | **0.37.0** | conversation | **95 / 92 / 93** | **93 / 85 / 89** | 92 / 86 / 87 | 95 / 92 / 93 | 5.65 |
+
+  0.37.0 loses no question on any line at either level. At conversation: tool
+  any / every turn 9 / 0 each (p = 0.004), first 8k 9 / 0, 9 / 0, 3 / 0; the
+  automatic block is unchanged. The ledger section alone, with 0.36.0's longer
+  hits, pushes hits out of the 8k window (first 8k: every turn 9 / 4, every
+  session 3 / 4); with `scores` gone it does not.
+- **Tool latency** (tool call only, identifier set, two repeats of 80 on one
+  store, p50 / p95): at conversation, no ledger read 57 / 96 ms, 0.37.0
+  58 / 107 ms (the ledger read beside the main recall), 80 / 159 ms with the
+  read after it (as first written). At user there is no ledger read. On
+  LongMemEval-100 (a fresh process per question, measured with the sequential
+  read): conversation 132 / 226 -> 154 / 296 ms, user 136 / 238 -> 127 / 236 ms.
+
 ## [0.36.0] — 2026-12-15 — automatic recall quotes earlier assistant replies; 2-8x faster rerank; engine 0.30.x
 
 ### Upgrade notes
