@@ -185,12 +185,45 @@ def test_link_type_filter(chain, provider):
 EXPECTED = {"before-B": TEXTS[0], "between-B-and-C": TEXTS[1], "after-C": TEXTS[2]}
 
 
-def _points(stamps: dict) -> dict[str, float]:
+def _edge_created_at(provider, rid: str) -> float:
+    """The instant a supersede took effect: the edge's ``created_at``.
+
+    ``as_of`` resolves against this edge timestamp, and the edge is written
+    (~1 ms) after the successor's ``memory.created_at``. Points derived only
+    from the record timestamps can therefore sit inside that window, on the
+    old side of the edge, and show the predecessor as still current (#180).
+    """
+    links = _call(provider, "yantrikdb_links", {"rid": rid, "direction": "outbound"})
+    edges = [e for e in links.get("links", []) if e.get("link_type") == "supersedes"]
+    assert edges, f"expected a supersedes edge on {rid}"
+    return float(edges[0]["created_at"])
+
+
+@pytest.fixture
+def edges(provider, chain):
+    """Supersede edge timestamps of A->B and B->C — the cut-offs resolve against these."""
     return {
-        "before-B": (stamps[TEXTS[0]] + stamps[TEXTS[1]]) / 2,
-        "between-B-and-C": (stamps[TEXTS[1]] + stamps[TEXTS[2]]) / 2,
-        "after-C": stamps[TEXTS[2]] + 0.2,
+        "A_to_B": _edge_created_at(provider, chain["rids"]["B"]),
+        "B_to_C": _edge_created_at(provider, chain["rids"]["C"]),
     }
+
+
+def _points(chain: dict, edges: dict) -> dict[str, float]:
+    """Points between the instants the state actually changes (the edge times).
+
+    Anchoring on the edge times instead of the record times keeps each point
+    a whole sleep-interval away from the nearest edge, so the millisecond
+    rendering of the timestamp cannot move it across an edge.
+    """
+    points = {
+        "before-B": (chain["stamps"][TEXTS[0]] + edges["A_to_B"]) / 2,
+        "between-B-and-C": (edges["A_to_B"] + edges["B_to_C"]) / 2,
+        "after-C": edges["B_to_C"] + 0.2,
+    }
+    for name, ts in points.items():
+        for edge in edges.values():
+            assert abs(ts - edge) > 0.05, f"{name} point too close to an edge: {ts} vs {edge}"
+    return points
 
 
 def _formats(ts: float) -> dict[str, object]:
@@ -203,8 +236,8 @@ def _formats(ts: float) -> dict[str, object]:
 
 @pytest.mark.parametrize("point", list(EXPECTED))
 @pytest.mark.parametrize("fmt", ["unix", "iso-offset", "iso-local"])
-def test_historical_recall_at_point_in_all_formats(chain, provider, point, fmt):
-    timestamp = _points(chain["stamps"])[point]
+def test_historical_recall_at_point_in_all_formats(chain, edges, provider, point, fmt):
+    timestamp = _points(chain, edges)[point]
     as_of = _formats(timestamp)[fmt]
     result = _call(provider, "yantrikdb_recall",
                    {"query": "MI1", "top_k": 10, "as_of": as_of})
