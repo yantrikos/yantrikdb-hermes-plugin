@@ -31,6 +31,13 @@ store. Actual growth depends on reply lengths and usage.
   to 42/48 on identifiers alone. [PR #189](https://github.com/yantrikos/yantrikdb-hermes-plugin/pull/189)
   includes latency, disk usage and paired comparisons.
 
+### Host-generated turns (#190)
+
+The plugin skips host notices and leaves both the notice and the assistant's
+reply out of the recent-turn buffer. A later “yes” cannot confirm that reply
+for fact extraction. With `capture=conversation` or `full`, the ledger still
+keeps the reply as assistant output, including replies to delegation results.
+
 ## [0.37.0] — 2026-12-16 — the recall tool finds identifiers: ledger quotes, commit SHAs kept, leaner hits
 
 ### Why

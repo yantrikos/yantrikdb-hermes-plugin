@@ -708,6 +708,30 @@ def test_sync_author_only_applies_to_current_event(make_provider):
 
 
 @_needs_engine
+@pytest.mark.parametrize("capture", ["user", "conversation", "full"])
+def test_host_reply_only_reaches_the_assistant_ledger(make_provider, capture):
+    p = make_provider(capture=capture, extraction_enabled=True, conversation_buffer_enabled=True)
+    notice = {"role": "user", "message_uid": "notice", "content": "Job completed",
+              "display_kind": "async_delegation_complete"}
+    reply = {"role": "assistant", "message_uid": "reply", "content": "The report is ready."}
+    with (patch.object(p, "_extract_and_record") as extract,
+          patch.object(p, "_record_conversation_turns") as buffer):
+        _turn(p, [notice, reply])
+        assert not extract.called and not buffer.called
+        if capture == "user":
+            assert p._ledger is None
+        else:
+            turn, = p._ledger.session_turns("S1")
+            assert turn["metadata"]["role"] == "assistant"
+            assert turn["source"] == "inference" and turn["text"] == reply["content"]
+
+        # A later confirmation must never promote this reply to a user fact.
+        _turn(p, [{"role": "user", "message_uid": "confirm", "content": "yes"}])
+        assert extract.call_count == 1 and extract.call_args.kwargs["speaker"] == "user"
+        assert buffer.call_count == 1 and buffer.call_args.kwargs["user_content"] == "yes"
+
+
+@_needs_engine
 @pytest.mark.parametrize("host_first", [True, False])
 def test_opening_prompt_keeps_its_own_origin_when_another_user_row_follows(make_provider, host_first):
     p = make_provider(capture="conversation")
