@@ -6,13 +6,13 @@ import json
 import re
 from typing import Any
 
-# Hermes gateway/session_automation.py uses JSON producer identities. Older
-# integrations also send colon-delimited producer IDs and A2A task IDs.
+# Hermes gateway/run_notifications.py and gateway/session_automation.py
+# encode completion and route wake IDs as three-element JSON arrays.
 _PRODUCERS = {
-    "plugin", "heartbeat", "completion", "process_complete", "async_delegation",
-    "async_delegation_complete", "watch_match", "watch_disabled", "kanban-wake",
-    "goal-continuation",
+    "heartbeat", "completion", "async_delegation", "watch_match", "watch_disabled",
+    "hook_wake", "kanban-wake", "loop-tick", "goal-continuation",
 }
+_HUMAN = ("user_statement", "human", "user")
 _LEGACY = re.compile(
     r"^(?:\[IMPORTANT: (?:Background process\b|\d+ background processes completed\b)"
     r"|\[ASYNC DELEGATION\b|\[A2A inbound\b|\[compression-summary(?:,|\])"
@@ -44,10 +44,17 @@ def _automation_id(value: Any) -> bool:
             parts = json.loads(value)
         except (ValueError, RecursionError):
             return False
-        return (isinstance(parts, list) and len(parts) == 3
-                and isinstance(parts[0], str) and parts[0] in _PRODUCERS)
-    producer, _, suffix = value.partition(":")
-    return bool(suffix) and (producer == "task" or producer in _PRODUCERS)
+        if not isinstance(parts, list) or not parts or not isinstance(parts[0], str):
+            return False
+        # gateway/run_plugin_injection.py uses a separate four-part ID.
+        if parts[0] == "plugin":
+            return (len(parts) == 4 and all(isinstance(p, str) and p for p in parts)
+                    and re.fullmatch(r"[0-9a-f]{32}", parts[3]) is not None)
+        return (len(parts) == 3 and parts[0] in _PRODUCERS
+                and isinstance(parts[1], str) and bool(parts[1])
+                and isinstance(parts[2], str | int | float) and not isinstance(parts[2], bool))
+    # plugins/platforms/a2a/protocol.py creates task- plus 16 hex digits.
+    return re.fullmatch(r"task-[0-9a-f]{16}", value) is not None
 
 
 def _flag(value: Any) -> bool:
@@ -71,7 +78,8 @@ def host_user(msg: dict[str, Any]) -> bool:
     fields = {**msg, **provenance} if isinstance(provenance, dict) else msg
     origin = fields.get("turn_origin")
     kind = fields.get("display_kind")
-    if origin in ("user_statement", "human", "user") or kind == "steer":
+    if (origin in _HUMAN or msg.get("turn_origin") in _HUMAN
+            or kind == "steer" or msg.get("display_kind") == "steer"):
         return False
     if kind in ("internal_notification", "process_complete", "async_delegation_complete",
                 "hidden", "plugin_card") or origin:
