@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 
 ## [Unreleased]
 
+## [0.38.0] — 2026-12-19 — embedded mode keeps the conversation by default; host notices stay out of personal memory
+
 ### Upgrade note for embedded users (#188)
 
 Embedded mode now defaults to `capture=conversation`. To keep user-only
