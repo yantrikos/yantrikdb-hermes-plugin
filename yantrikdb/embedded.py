@@ -28,7 +28,7 @@ import re
 import sys
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from . import (
     embedders as _embedders_mod,  # noqa: F401 — register submodule for test patching; heavy deps inside the loader classes remain lazy
@@ -420,102 +420,174 @@ def reset_engine_cache() -> None:
 # produced this guard: an outside VACUUM rebuilt a live store under its
 # engine holders, a stale holder committed the pre-VACUUM page 1 into the
 # rebuilt file, and the damage surfaced only when a fresh reader walked
-# into it — while other holders kept writing into the broken file. The
+# into it, while other holders kept writing into the broken file. The
 # embedded path ran no integrity check at open, so a damaged store was
 # trusted silently.
 #
-# On the engine-cache MISS path in __init__ (once per process per store,
-# before the engine is constructed) the client runs PRAGMA quick_check
-# in a short-lived subprocess: read-only URI open, never an in-process
-# stdlib connection (a second SQLite library inside the engine's process
-# is a taint, and its close can unlink the store's -wal/-shm files). The
-# verdict is cached per store path for the process lifetime.
+# __init__ runs PRAGMA quick_check once per process per store, before the
+# engine cache is consulted and before any engine is constructed. The
+# check runs in a short-lived subprocess with a read-only URI open, never
+# an in-process stdlib connection (a second SQLite library inside the
+# engine's process is a taint, and its close can unlink the store's
+# -wal/-shm files). The verdict is cached per store path for the process
+# lifetime, so later clients for the same store pay a dict lookup.
 #
-# Failure behaviour is fail-closed for writes: every mutating method on
-# the client raises YantrikDBStoreIntegrityError via _require_writable;
-# reads proceed and the failure is logged at ERROR. A subprocess error
-# or timeout counts as failure. There is NO automatic restore: an
-# outside rewrite landing on a held store is exactly the shape that
-# caused the corruption this guard exists to catch. A store that does
-# not exist yet passes (the engine creates it; there is nothing to
-# check).
+# The verdict has three states, because a failed probe and a failed
+# quick_check are different facts:
+#
+#   ok         quick_check ran and every row read "ok". A store that
+#              does not exist yet also lands here: there is nothing to
+#              check, and the engine creates it fresh.
+#   damaged    quick_check ran and reported damage, either as a non-"ok"
+#              row or by raising sqlite3.DatabaseError ("database disk
+#              image is malformed", "file is not a database"). Real
+#              corruption usually takes the second shape, which is why
+#              the probe classifies it inside the subprocess instead of
+#              letting it look like a subprocess failure.
+#   unchecked  the probe could not produce a verdict at all: it timed
+#              out, the subprocess would not start, sys.executable is not
+#              a Python interpreter, SQLite could not open the file
+#              (OperationalError, for example permissions or a lock), or
+#              the output did not parse.
+#
+# A damaged verdict refuses the open outright, and that refusal is the
+# whole guard. Engine open is not a read: it runs the schema migration
+# chain plus migrate_oplog_payload_encryption() and
+# migrate_plaintext_memory_rows(), and when those find rows to fix they
+# rewrite them and then run VACUUM and wal_checkpoint(TRUNCATE). Recall
+# is not a read either, since the engine reinforces every hit unless
+# skip_reinforce is set, and recall_as_of takes no switch to ask it not
+# to. Because no client instance survives a damaged store, neither path needs a
+# per-method guard, and a mutating method added later cannot forget one.
+# The cost is real and worth naming: reads through this plugin are
+# unavailable too, until a human repairs or restores the store.
+#
+# An unchecked verdict does the opposite. It logs loudly that integrity
+# was not checked, then the open proceeds and writes stay allowed. A
+# broken interpreter or a slow disk must not make the agent read-only,
+# let alone dead, for the life of the process on a store that may be
+# perfectly healthy.
+#
+# There is NO automatic restore in either case. An outside rewrite
+# landing on a held store is exactly the shape that caused the
+# corruption this guard exists to catch.
 # ---------------------------------------------------------------------------
 
-_QUICKCHECK_VERDICTS: dict[str, bool] = {}
+_QuickCheckStatus = Literal["ok", "damaged", "unchecked"]
+
+_QUICKCHECK_VERDICTS: dict[str, tuple[_QuickCheckStatus, str]] = {}
 _QUICKCHECK_TIMEOUT_S = 180
 
 
 class YantrikDBStoreIntegrityError(YantrikDBServerError):
-    """The store failed PRAGMA quick_check at open; writes are refused."""
+    """The store failed PRAGMA quick_check at open, so the open is refused."""
 
 
-def _run_quickcheck_subprocess(db_path: str) -> bool:
+def _run_quickcheck_subprocess(db_path: str) -> tuple[_QuickCheckStatus, str]:
     """PRAGMA quick_check against db_path in a short-lived subprocess.
 
-    Returns True only when every quick_check row reads "ok". Any
-    failure (nonzero exit, timeout, unparseable output) returns False.
+    Returns the tri-state verdict plus a short human-readable detail. Only
+    evidence from SQLite itself can produce "damaged"; everything that
+    stopped the probe from asking SQLite is "unchecked".
     """
     import subprocess
-    import sys
 
+    # mmap is what makes this affordable at open. Without it SQLite
+    # walks the btrees a 4 KiB read at a time through a 2 MB page cache,
+    # and a cold 100 MB store took 12 to 51 s on a shared virtual disk
+    # whose sequential read speed was 200 MB/s; a cold 1 GB store did
+    # not finish inside the timeout at all. With the file mapped the
+    # same stores came back cold in 1.4 s and 24 s, and warm in 0.35 s
+    # and 2.8 s (medians; the disk was shared and busy). The
+    # subprocess is also the right place for the risk mmap carries: if
+    # another process truncates the store mid-check, the fault kills
+    # the probe, which the parent reads as unchecked, and the engine's
+    # own process is nowhere near it.
+    #
+    # The subprocess classifies SQLite's answer before it prints, because
+    # the parent cannot tell the two failures apart from an exit code.
+    # DatabaseError means SQLite read the file and found it malformed.
+    # OperationalError (a DatabaseError subclass, so it is caught first)
+    # means SQLite could not read it at all.
     prog = (
         "import sqlite3, sys\n"
         "from pathlib import Path\n"
         "uri = Path(sys.argv[1]).resolve().as_uri() + '?mode=ro'\n"
-        "conn = sqlite3.connect(uri, uri=True, timeout=30)\n"
         "try:\n"
-        "    rows = [r[0] for r in conn.execute('PRAGMA quick_check')]\n"
+        "    conn = sqlite3.connect(uri, uri=True, timeout=30)\n"
+        "    conn.execute('PRAGMA mmap_size=1073741824')\n"
+        "    try:\n"
+        "        rows = [r[0] for r in conn.execute('PRAGMA quick_check')]\n"
+        "    finally:\n"
+        "        conn.close()\n"
+        "except sqlite3.OperationalError as e:\n"
+        "    print('UNCHECKED sqlite could not open the store: ' + str(e))\n"
+        "except sqlite3.DatabaseError as e:\n"
+        "    print('BAD ' + str(e))\n"
+        "else:\n"
         "    if rows and all(r == 'ok' for r in rows):\n"
         "        print('OK')\n"
-        "    else:\n"
+        "    elif rows:\n"
         "        print('BAD ' + '; '.join(str(r) for r in rows[:5]))\n"
-        "finally:\n"
-        "    conn.close()\n"
+        "    else:\n"
+        "        print('UNCHECKED quick_check returned no rows')\n"
     )
+    if not sys.executable:
+        return "unchecked", "sys.executable is empty, so the probe has no interpreter"
     try:
         proc = subprocess.run(
             [sys.executable, "-c", prog, db_path],
             capture_output=True, text=True, timeout=_QUICKCHECK_TIMEOUT_S,
         )
-    except Exception:
-        logger.exception(
-            "quick_check subprocess failed to run for db=%s", db_path,
-        )
-        return False
-    if proc.returncode != 0:
-        logger.error(
-            "quick_check subprocess failed for db=%s: rc=%d: %s",
-            db_path, proc.returncode, (proc.stderr or "").strip()[:300],
-        )
-        return False
+    except subprocess.TimeoutExpired:
+        return "unchecked", f"the probe timed out after {_QUICKCHECK_TIMEOUT_S} s"
+    except Exception as e:
+        return "unchecked", f"the probe subprocess would not start: {e}"
     out = (proc.stdout or "").strip()
-    if out == "OK":
-        return True
-    logger.error(
-        "quick_check reported problems for db=%s: %s", db_path, out[:300],
+    if proc.returncode == 0 and out == "OK":
+        return "ok", ""
+    if proc.returncode == 0 and out.startswith("BAD "):
+        return "damaged", out[4:][:300]
+    if proc.returncode == 0 and out.startswith("UNCHECKED "):
+        return "unchecked", out[10:][:300]
+    # A nonzero exit, silence, or output in no known shape. The common
+    # cause is sys.executable pointing at something that is not Python.
+    detail = ((proc.stderr or "").strip() or out)[:300]
+    return "unchecked", (
+        f"the probe gave no verdict (rc={proc.returncode}, "
+        f"interpreter={sys.executable}): {detail or 'no output'}"
     )
-    return False
 
 
-def _store_quickcheck_ok(db_path: str) -> bool:
-    """Once-per-process-per-store quick_check verdict (cached)."""
+def _store_quickcheck(db_path: str) -> tuple[_QuickCheckStatus, str]:
+    """Once-per-process-per-store quick_check verdict (cached, with detail)."""
     key = os.path.abspath(db_path)
     with _ENGINE_CACHE_LOCK:
-        verdict = _QUICKCHECK_VERDICTS.get(key)
-    if verdict is not None:
-        return verdict
-    if not os.path.exists(db_path):
-        verdict = True
-    else:
-        verdict = _run_quickcheck_subprocess(db_path)
+        cached = _QUICKCHECK_VERDICTS.get(key)
+    if cached is not None:
+        return cached
+    verdict: tuple[_QuickCheckStatus, str] = (
+        ("ok", "") if not os.path.exists(db_path)
+        else _run_quickcheck_subprocess(db_path)
+    )
     with _ENGINE_CACHE_LOCK:
         _QUICKCHECK_VERDICTS[key] = verdict
-    if not verdict:
+    status, detail = verdict
+    if status == "damaged":
         logger.error(
-            "YantrikDB store FAILED quick_check at open: db=%s. Writes "
-            "through this process's embedded clients are refused; reads "
-            "continue. No automatic restore will be attempted.",
-            db_path,
+            "YantrikDB store FAILED quick_check at open: db=%s (%s). The "
+            "open is refused and no engine will be constructed for this "
+            "store in this process. No automatic restore will be attempted.",
+            db_path, detail,
+        )
+    elif status == "unchecked":
+        logger.error(
+            "YantrikDB store integrity NOT CHECKED at open: db=%s (%s). "
+            "This says nothing about the store itself, so the open "
+            "proceeds and writes stay allowed. Fix the probe if this "
+            "keeps happening; until then this process is trusting the "
+            "store the way it did before the guard existed.",
+            db_path, detail,
         )
     return verdict
 
@@ -550,6 +622,28 @@ class EmbeddedYantrikDBClient:
         if config.recall_rerank:
             reranker.apply_pool(config.rerank_pool)
 
+        # quick_check at open, before the engine cache is consulted and
+        # long before an engine is constructed. A damaged store refuses
+        # the open outright, so no client for it ever exists in this
+        # process: engine open would migrate and possibly VACUUM the
+        # damage, recall would reinforce hits into it, and there is no
+        # client left to call recall_as_of on either. An unchecked store was already logged loudly by
+        # _store_quickcheck and opens normally. See the tri-state notes
+        # above _store_quickcheck.
+        self._quickcheck_status, _quickcheck_detail = _store_quickcheck(db_path)
+        if self._quickcheck_status == "damaged":
+            raise YantrikDBStoreIntegrityError(
+                f"YantrikDB store at {db_path} failed PRAGMA quick_check "
+                f"at open ({_quickcheck_detail}); the open is refused and "
+                "no engine was constructed, so this process has not "
+                "written to the store. Reads through this client are "
+                "unavailable too, because engine open and recall both "
+                "write. Investigate the store and repair or restore it "
+                "from a backup, then restart the process: the verdict is "
+                "cached for the process lifetime, and no automatic "
+                "restore is attempted."
+            )
+
         # Reuse an already-open engine for this database + embedder when one
         # exists in this process (see the cache notes above). Checked BEFORE
         # embedder materialisation so a hit also skips re-loading the model —
@@ -560,26 +654,12 @@ class EmbeddedYantrikDBClient:
                 cached = _ENGINE_CACHE.get(cache_key)
             if cached is not None:
                 self._db = cached
-                self._store_ok = _store_quickcheck_ok(db_path)
                 logger.info(
                     "YantrikDB embedded backend ready (shared engine): "
                     "db=%s namespace=%s",
                     db_path, config.namespace,
                 )
                 return
-
-        # quick_check at open: runs on this cache-miss path, before
-        # the engine is constructed for the store. A failed verdict
-        # does not stop the open (reads continue, loudly logged) but
-        # every write path on this client refuses via _require_writable.
-        # See _store_quickcheck_ok above.
-        self._store_ok = _store_quickcheck_ok(db_path)
-        if not self._store_ok:
-            logger.error(
-                "YantrikDB embedded client opened with WRITES "
-                "REFUSED (store failed quick_check at open): db=%s",
-                db_path,
-            )
 
         # Embedder selection — five paths, evaluated in order:
         #   1. YANTRIKDB_EMBEDDER_CLASS (most flexible escape hatch)
@@ -802,7 +882,6 @@ class EmbeddedYantrikDBClient:
         source the learning loop counts — without rows here, ``run_learning()``
         reports ``insufficient_evidence`` however many impressions exist.
         """
-        self._require_writable("recall_feedback")
         if feedback not in ("relevant", "irrelevant"):
             raise YantrikDBError(
                 f"feedback must be 'relevant' or 'irrelevant', got {feedback!r}"
@@ -825,7 +904,6 @@ class EmbeddedYantrikDBClient:
 
         Not a deletion: the engine records the label and keeps the memory.
         """
-        self._require_writable("reject_recalled")
         ids = [str(r) for r in rids if r]
         if not ids:
             raise YantrikDBError("rids must name at least one memory")
@@ -840,31 +918,13 @@ class EmbeddedYantrikDBClient:
             "status": "ok",
             "engine": "embedded",
             "embedder_attached": bool(self._db.has_embedder()),
-            "store_quickcheck_ok": bool(getattr(self, "_store_ok", True)),
+            # True only when quick_check actually ran and passed. A
+            # damaged store never reaches health(), because its open was
+            # refused, so False here means "unchecked" and the status
+            # field beside it says which state this client is in.
+            "store_quickcheck_ok": getattr(self, "_quickcheck_status", "unchecked") == "ok",
+            "store_quickcheck_status": getattr(self, "_quickcheck_status", "unchecked"),
         }
-
-    def _require_writable(self, operation: str) -> None:
-        """Fail closed for writes when the store failed quick_check
-        at open.
-
-        The verdict is set in __init__ from the once-per-process
-        quick_check (see _store_quickcheck_ok). Reads never call
-        this; every mutating method calls it first, so this
-        process never writes into a store that failed its
-        open-time check.
-        """
-        if not getattr(self, "_store_ok", True):
-            db_path = (
-                getattr(self, "_db_path", "")
-                or getattr(self.config, "db_path", "")
-                or "(default path)"
-            )
-            raise YantrikDBStoreIntegrityError(
-                f"YantrikDB store at {db_path} failed PRAGMA "
-                f"quick_check at open; write refused ({operation}). "
-                "Reads remain available. Investigate the store; "
-                "no automatic restore is attempted."
-            )
 
     # -- Memory ops ---------------------------------------------------
 
@@ -886,7 +946,6 @@ class EmbeddedYantrikDBClient:
         certainty: float | None = None,
         created_at: float | None = None,
     ) -> dict[str, Any]:
-        self._require_writable("remember")
         safe_text = truncate_text(text, self.config.max_text_len)
         ns = namespace or self.config.namespace
         mt = memory_type or "semantic"
@@ -1090,7 +1149,6 @@ class EmbeddedYantrikDBClient:
             return False
 
     def forget(self, rid: str) -> dict[str, Any]:
-        self._require_writable("forget")
         try:
             found = bool(self._db.forget(rid))
         except Exception as e:
@@ -1181,7 +1239,6 @@ class EmbeddedYantrikDBClient:
         engine's NoEmbedder surfaces here as a client error rather than a
         silent half-write.
         """
-        self._require_writable("correct")
         # Checked BEFORE the write: an unauthorised correction must leave the
         # row untouched and write no revision row. A missing rid and a foreign
         # one take the same path, so the refusal is not an existence oracle.
@@ -1247,7 +1304,6 @@ class EmbeddedYantrikDBClient:
         run_personality: bool = False,
         consolidation_limit: int | None = None,
     ) -> dict[str, Any]:
-        self._require_writable("think")
         # NO `namespace` KEY HERE, and no namespace parameter — see issue #87.
         # `think()` is store-wide on every backend and always has been. The
         # engine's ThinkConfig has no namespace field, and the server's
@@ -1305,7 +1361,6 @@ class EmbeddedYantrikDBClient:
         engine-internal bookkeeping the agent shouldn't have to know
         about.
         """
-        self._require_writable("acknowledge_trigger")
         try:
             self._db.deliver_trigger(trigger_id)
             ok = self._db.acknowledge_trigger(trigger_id)
@@ -1317,7 +1372,6 @@ class EmbeddedYantrikDBClient:
 
     def dismiss_trigger(self, trigger_id: str) -> dict[str, Any]:
         """Close a trigger without acting on it (agent declined)."""
-        self._require_writable("dismiss_trigger")
         try:
             ok = self._db.dismiss_trigger(trigger_id)
         except Exception as e:
@@ -1331,7 +1385,6 @@ class EmbeddedYantrikDBClient:
 
         Auto-delivers first, matching the engine's lifecycle requirement.
         """
-        self._require_writable("act_on_trigger")
         try:
             self._db.deliver_trigger(trigger_id)
             ok = self._db.act_on_trigger(trigger_id)
@@ -1350,7 +1403,6 @@ class EmbeddedYantrikDBClient:
         new_text: str | None = None,
         resolution_note: str | None = None,
     ) -> dict[str, Any]:
-        self._require_writable("resolve_conflict")
         # #131: the tool's vocabulary is not the engine's. Refuse an unknown
         # name here, and translate the two the engine does not know.
         check_resolve_strategy(strategy)
@@ -1421,7 +1473,6 @@ class EmbeddedYantrikDBClient:
         weight: float | None = None,
         namespace: str | None = None,
     ) -> dict[str, Any]:
-        self._require_writable("relate")
         # Conditionally pass namespace so older engines that don't accept
         # the kwarg keep working. When the provider derives a workspace-
         # scoped namespace, this routes the edge into that namespace
@@ -1524,8 +1575,6 @@ class EmbeddedYantrikDBClient:
         mode worth handling in exactly one place: an engine older than 0.11.0
         has none of them, which must read as "upgrade" and not as a crash.
         """
-        if action not in ("list", "inspect"):
-            self._require_writable(f"pack {action}")
         db = self._db
         try:
             if action == "list":
@@ -1718,7 +1767,6 @@ class EmbeddedYantrikDBClient:
         namespace: str | None = None,
         max_turns: int = 10,
     ) -> dict[str, Any]:
-        self._require_writable("record_turn")
         try:
             self._db.record_turn(
                 namespace or self.config.namespace,
@@ -1746,7 +1794,6 @@ class EmbeddedYantrikDBClient:
         return {"turns": list(out) if out else []}
 
     def clear_turns(self, *, namespace: str | None = None) -> dict[str, Any]:
-        self._require_writable("clear_turns")
         try:
             self._db.clear_turns(namespace or self.config.namespace)
         except AttributeError:
@@ -1765,7 +1812,6 @@ class EmbeddedYantrikDBClient:
         priority: str = "medium",
         parent_id: str | None = None,
     ) -> dict[str, Any]:
-        self._require_writable("task_add")
         try:
             tid = self._db.task_add(
                 namespace or self.config.namespace,
@@ -1805,7 +1851,6 @@ class EmbeddedYantrikDBClient:
         self, task_id: str, *, status: str | None = None,
         priority: str | None = None,
     ) -> dict[str, Any]:
-        self._require_writable("task_update")
         try:
             self._db.task_update(task_id, status=status, priority=priority)
         except AttributeError:
@@ -1815,7 +1860,6 @@ class EmbeddedYantrikDBClient:
         return {"id": task_id, "updated": True}
 
     def task_delete(self, task_id: str) -> dict[str, Any]:
-        self._require_writable("task_delete")
         try:
             self._db.task_delete(task_id)
         except AttributeError:
@@ -1877,7 +1921,6 @@ class EmbeddedYantrikDBClient:
         version: str | None = None,
         supersedes_skill_id: str | None = None,
     ) -> dict[str, Any]:
-        self._require_writable("skill_define")
         # Reproduce server-side schema validation client-side. These
         # raise YantrikDBClientError so the provider's 4xx handling
         # surfaces them without tripping the breaker.
@@ -1934,7 +1977,6 @@ class EmbeddedYantrikDBClient:
         *,
         note: str | None = None,
     ) -> dict[str, Any]:
-        self._require_writable("skill_outcome")
         # Append-only event log. NO auto-rollup of success_count on the
         # parent skill record — agent-layer pedagogy decision per
         # yantrikdb-server's "schema not semantics" rule (matches the
