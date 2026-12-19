@@ -1,0 +1,2855 @@
+{
+ "about": "Shared scrubber test vectors (#160). Every secret is synthetic, with a random body; none is a real credential. A secret is stored as two parts so repository secret scanners do not see a whole token: secret = ''.join(parts); text = template.replace('<<SECRET>>', secret). Positives must not survive scrub(); benign texts must come back unchanged; hex cases say whether cue mode keeps the hex (strict mode never does); short_sha strings are unchanged in both modes; exact cases pin the placeholder kind; known_misses document what the patterns cannot find.",
+ "marker": "<<SECRET>>",
+ "positives": [
+  {
+   "id": "github_classic/bare_prose",
+   "kind": "github_classic",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "ghp_hGvzl6LwT4HFI60n",
+    "VBEar0hvdodBA7GxDs1s"
+   ]
+  },
+  {
+   "id": "github_classic/env_line",
+   "kind": "github_classic",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "ghp_Z9t8VRmbVNT7slDV",
+    "UR5emjjADtTS8azLsxb9"
+   ]
+  },
+  {
+   "id": "github_classic/dotenv_quoted",
+   "kind": "github_classic",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "ghp_TITXbZWLSnVdZNCJ",
+    "ylHIsM2hWONhybV8Issi"
+   ]
+  },
+  {
+   "id": "github_classic/json_field",
+   "kind": "github_classic",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "ghp_hX3cGlloQOEhQbb0",
+    "3g7DRb6J6mGce8lDg3lU"
+   ]
+  },
+  {
+   "id": "github_classic/escaped_json",
+   "kind": "github_classic",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "ghp_TSKM91kt90GAyVBu",
+    "3sj4sUETdOsINGmEB05x"
+   ]
+  },
+  {
+   "id": "github_classic/yaml_field",
+   "kind": "github_classic",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "ghp_Q3DUp2T1e00PqlIr",
+    "psgAMlex9bWKt1giFiFJ"
+   ]
+  },
+  {
+   "id": "github_classic/auth_header",
+   "kind": "github_classic",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "ghp_TXzOqmICWMmaZFEb",
+    "knB3PzVy34ppWOs5AHV5"
+   ]
+  },
+  {
+   "id": "github_classic/url_credentials",
+   "kind": "github_classic",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "ghp_Z4Yjw6hmR6nljhwU",
+    "zIspqRCdaXyRR0OF3nCc"
+   ]
+  },
+  {
+   "id": "github_classic/cli_flag",
+   "kind": "github_classic",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "ghp_hAYk5OIEgpdo9Lzt",
+    "nC3IM6wB09gfqP1q7dNG"
+   ]
+  },
+  {
+   "id": "github_classic/query_param",
+   "kind": "github_classic",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "ghp_LhVVNpthPJwk0CsT",
+    "D3NjUm7MMuGKPilukaug"
+   ]
+  },
+  {
+   "id": "github_fine/bare_prose",
+   "kind": "github_fine",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "github_pat_xgZQjcEsjy28sq7bdNXpe7_QpXMSzAvK7Ik",
+    "D7pBkSveuSrsiknFsBDFlZX1ETmnUUNkPeCDTvD1BismxuL"
+   ]
+  },
+  {
+   "id": "github_fine/env_line",
+   "kind": "github_fine",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "github_pat_GTDWmmusBAXGgnBh0l0VwA_mpJuTi4oZi8X",
+    "3YZX9QC1w7IL7qLHPo0mhU2WkOaL5Bb9EknomdY5EQgB7Dn"
+   ]
+  },
+  {
+   "id": "github_fine/dotenv_quoted",
+   "kind": "github_fine",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "github_pat_KrD5oUZvtjx0yle1E6pZ13_b97ePWSCUu3O",
+    "ghiDigx9INUWnZdB4M46UUkCVbz4obm9tSIcZrxd90ZoYOS"
+   ]
+  },
+  {
+   "id": "github_fine/json_field",
+   "kind": "github_fine",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "github_pat_POLh4n934LXM0XkaUIVl6t_JWXqzS515ZQH",
+    "7Lbu3NWLSrElitS2R9q7Vxpi6eJ2jObkQa3ZJnk2uviOeON"
+   ]
+  },
+  {
+   "id": "github_fine/escaped_json",
+   "kind": "github_fine",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "github_pat_din8CVpKP1u6zB3vziXbob_rKj02zhv9xYS",
+    "UAIl6X1ytNZhymvEogyQUs3jPwyHu2SPrGAxWP3TR8kzj0K"
+   ]
+  },
+  {
+   "id": "github_fine/yaml_field",
+   "kind": "github_fine",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "github_pat_wgDlkJXtD4w8IdmkGm3PdZ_HrYeP2Zzt7Sj",
+    "NEmgK1D3ZiRnTQrLAIV9vD7gBEqdeTfcTzdNGqYquoJATQx"
+   ]
+  },
+  {
+   "id": "github_fine/auth_header",
+   "kind": "github_fine",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "github_pat_rp25d4gDEPNDktP4NUGNcP_sWM3UbnIp4XX",
+    "lR2mRSuxigCXqg5lIski6aS168Prd3K8dWAVGmovHPspCQa"
+   ]
+  },
+  {
+   "id": "github_fine/url_credentials",
+   "kind": "github_fine",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "github_pat_eNDE7eSugKN2vCMPfSKN6T_mOKCT3je5krd",
+    "p2nhD1d1RDIxmkSZsjkKXKKt58O7frfPmgx9PDwSYfcOwxr"
+   ]
+  },
+  {
+   "id": "github_fine/cli_flag",
+   "kind": "github_fine",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "github_pat_PkgAF1lIblbz1iSVh184fM_kfCvjQYV23MK",
+    "VEaR4MlX7Kqivirgg5piy11GOzSkHkZD9E47OIk8gqLZ7AE"
+   ]
+  },
+  {
+   "id": "github_fine/query_param",
+   "kind": "github_fine",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "github_pat_ag58wacIdIsmjxfboupiw5_dyyxi5VGdq6d",
+    "6griDMu89dio1fG1uiT1K4gAMqIAUkwloDdW7SL6BUT2tm2"
+   ]
+  },
+  {
+   "id": "openai/bare_prose",
+   "kind": "openai",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "sk-proj-tvux2nsziyiu1u4cUUSR",
+    "XEFTgYi7tmlO2TAqaAV02VTMRe1D"
+   ]
+  },
+  {
+   "id": "openai/env_line",
+   "kind": "openai",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "sk-proj-FKXFvp3vYdhqHshJrU8b",
+    "XFqeLmOnhakWOOi8ZCNInrQ2i3hv"
+   ]
+  },
+  {
+   "id": "openai/dotenv_quoted",
+   "kind": "openai",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "sk-proj-q1p-wiUOYTdZeSBeM9_7",
+    "fVq-YItcxtFbKaeAV6gLojW5U2TT"
+   ]
+  },
+  {
+   "id": "openai/json_field",
+   "kind": "openai",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "sk-proj-3c6_qyhU-4QTrUs9I9a_",
+    "T9RVj_CjldxYvwbf0zR6jssFEt04"
+   ]
+  },
+  {
+   "id": "openai/escaped_json",
+   "kind": "openai",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "sk-proj-d3hZF0Q_HXqbDTvUD_9D",
+    "qZdY70Nvyk1lamZHLW8wCDla_ywf"
+   ]
+  },
+  {
+   "id": "openai/yaml_field",
+   "kind": "openai",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "sk-proj-4KxzOhhFe68gDS8L75OZ",
+    "UeebOxdWrtG-EsHRA6xaaZOJrLKA"
+   ]
+  },
+  {
+   "id": "openai/auth_header",
+   "kind": "openai",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "sk-proj-9FIrFsr2QedSTnRgaakz",
+    "dNO0maua424czPP3e1e1ToK35GHD"
+   ]
+  },
+  {
+   "id": "openai/url_credentials",
+   "kind": "openai",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "sk-proj-dX8EGHfo0_-b7mclaTw0",
+    "AFwcq09tLPb1EpKXDh_X_L_cwJlR"
+   ]
+  },
+  {
+   "id": "openai/cli_flag",
+   "kind": "openai",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "sk-proj-aaNAIHCnEczqstgHWmD2",
+    "ZV15kxQxKZsdxoAIf0YL8MUvrInm"
+   ]
+  },
+  {
+   "id": "openai/query_param",
+   "kind": "openai",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "sk-proj-mgIz152vGVwbpr_rjp7Z",
+    "L8O2qOrj-v-jrLpyvOVURUQo57GH"
+   ]
+  },
+  {
+   "id": "anthropic/bare_prose",
+   "kind": "anthropic",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "sk-ant-api03-min0lRhMZl4wLbAkKF7wn6bKQNAserq8W",
+    "VdY5BcyMrgNjVedSLGvCjQKPGeisyO1ti2j2vk7DrwV4iHE"
+   ]
+  },
+  {
+   "id": "anthropic/env_line",
+   "kind": "anthropic",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "sk-ant-api03-dy9m3R6cqXlpjQ-1lqjUZoCZu157KWNTQ",
+    "1f9xCrbFS9SiV80V1CbMJ_oc73fClILN7XmPj0eeWCvb-__"
+   ]
+  },
+  {
+   "id": "anthropic/dotenv_quoted",
+   "kind": "anthropic",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "sk-ant-api03-pj9b2jhaU_Ufs37OJ3vSfpnku_eIV4JHI",
+    "t8l4Kp-DKljjrUkPBrOiwOmRyfkpMoLuKKnKo8VXusuDsSY"
+   ]
+  },
+  {
+   "id": "anthropic/json_field",
+   "kind": "anthropic",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "sk-ant-api03-1zE1SjrgLHcAs9BVE6m6rmlcFRycBVmnt",
+    "WegrXi9VR5WnyaRxhI4a8qNtBoi99Xv00X_wz5W2IVvniOs"
+   ]
+  },
+  {
+   "id": "anthropic/escaped_json",
+   "kind": "anthropic",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "sk-ant-api03-2xUzS-9eJP1pcg2T46fCgwWhMxAzVBqQc",
+    "_zuE0RJMVHzrni6qqms4OeBgdhlAOIvYxEV_NxYuKTbM7A4"
+   ]
+  },
+  {
+   "id": "anthropic/yaml_field",
+   "kind": "anthropic",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "sk-ant-api03-leiCtwNYNXO2bia0Xx1a0MGqe_7HmFgiG",
+    "5TRSNbP9ImKwtcVe1ZpmNyEzfaxgK_EWdBlGrzBsrfPXXSR"
+   ]
+  },
+  {
+   "id": "anthropic/auth_header",
+   "kind": "anthropic",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "sk-ant-api03-wv-nA6A2k3w-aobV_C__rcivKJqvsHWo0",
+    "MjXemQtyo2yuYra9JkVYjdwurjiUvOF3Y3HAiQqhyWDL2Tx"
+   ]
+  },
+  {
+   "id": "anthropic/url_credentials",
+   "kind": "anthropic",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "sk-ant-api03-aPsNCekn_aVhgaB-8qKA0MgUSKOF8NMrn",
+    "PvUqYoWgw0-a5nRkMK_bDyYJrjZrzSYXcW8TKv-XAYEwdpY"
+   ]
+  },
+  {
+   "id": "anthropic/cli_flag",
+   "kind": "anthropic",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "sk-ant-api03-TlxKhufZ2jEnHzHjZgMZQi8T-CduSU6y4",
+    "rcAJMrFQibb5mlwQQPekLkQllcO7tx7nJgEclUX26AD44Vx"
+   ]
+  },
+  {
+   "id": "anthropic/query_param",
+   "kind": "anthropic",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "sk-ant-api03-SCrbdKJaDFWiFjlY2Efo9PJw4Ru9VbN6Z",
+    "J8PQXU0VNtcG4pYpx6j2hS3_rcZa5Mqg3zh_wVDNyUT2USq"
+   ]
+  },
+  {
+   "id": "aws_akid/bare_prose",
+   "kind": "aws_akid",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "AKIAELSM2V",
+    "H4T3Q11GR6"
+   ]
+  },
+  {
+   "id": "aws_akid/env_line",
+   "kind": "aws_akid",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "AKIAPT0MCF",
+    "QDBAZAG6IX"
+   ]
+  },
+  {
+   "id": "aws_akid/dotenv_quoted",
+   "kind": "aws_akid",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "AKIA8OQYME",
+    "HZ65KMTKZI"
+   ]
+  },
+  {
+   "id": "aws_akid/json_field",
+   "kind": "aws_akid",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "AKIAWFKUY8",
+    "7EXJ4W8KWH"
+   ]
+  },
+  {
+   "id": "aws_akid/escaped_json",
+   "kind": "aws_akid",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "AKIA6YXSYH",
+    "ES3GAVPBWL"
+   ]
+  },
+  {
+   "id": "aws_akid/yaml_field",
+   "kind": "aws_akid",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "AKIAVUYKGF",
+    "MQEY7SJZMA"
+   ]
+  },
+  {
+   "id": "aws_akid/auth_header",
+   "kind": "aws_akid",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "AKIABMWQ0R",
+    "7QNKH24GT9"
+   ]
+  },
+  {
+   "id": "aws_akid/url_credentials",
+   "kind": "aws_akid",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "AKIAYPO825",
+    "062TGRG2DI"
+   ]
+  },
+  {
+   "id": "aws_akid/cli_flag",
+   "kind": "aws_akid",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "AKIANV1UDL",
+    "V7H7Q440SW"
+   ]
+  },
+  {
+   "id": "aws_akid/query_param",
+   "kind": "aws_akid",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "AKIA7X361M",
+    "230NCDYGCU"
+   ]
+  },
+  {
+   "id": "google/bare_prose",
+   "kind": "google",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "AIzah_Wmcd44FRHXAeX",
+    "zHqnLc28oHCp2STOTs6n"
+   ]
+  },
+  {
+   "id": "google/env_line",
+   "kind": "google",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "AIzaCKB7b9ni5f6dKJ4",
+    "Hrqsg-EFdW6TZ5tiuixP"
+   ]
+  },
+  {
+   "id": "google/dotenv_quoted",
+   "kind": "google",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "AIza6y73W0pkMW89XPi",
+    "Dixlb9rYbEpvffBOQg6K"
+   ]
+  },
+  {
+   "id": "google/json_field",
+   "kind": "google",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "AIzaaYo9umR5G37KK2x",
+    "Asi1eFU47UJo9p6kQKKi"
+   ]
+  },
+  {
+   "id": "google/escaped_json",
+   "kind": "google",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "AIzaGdoG2p0HIdoDyNe",
+    "gLn_AOYJAF9slOiZjhRh"
+   ]
+  },
+  {
+   "id": "google/yaml_field",
+   "kind": "google",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "AIzaxeoQr2cg0thgVp5",
+    "wkMM4l1aePhoJ37gG3x5"
+   ]
+  },
+  {
+   "id": "google/auth_header",
+   "kind": "google",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "AIzavau78VsgKArcwHJ",
+    "h9YS4wrs5wZC9AeGabYO"
+   ]
+  },
+  {
+   "id": "google/url_credentials",
+   "kind": "google",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "AIzaPG6UdxPgKwRUI_z",
+    "9qXmQLenCUw5ir3lCRCf"
+   ]
+  },
+  {
+   "id": "google/cli_flag",
+   "kind": "google",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "AIzauOAhfBllWa0y44y",
+    "h5DASjxtNhR5wYevO1Dg"
+   ]
+  },
+  {
+   "id": "google/query_param",
+   "kind": "google",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "AIzaaNFYg9yaz2N-utf",
+    "gUkDJ2or1adJ41y6TX8W"
+   ]
+  },
+  {
+   "id": "slack/bare_prose",
+   "kind": "slack",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "xoxb-476051860661-852528408",
+    "104-Azhe4Lw2hFt7LMKwD5vNhIW2"
+   ]
+  },
+  {
+   "id": "slack/env_line",
+   "kind": "slack",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "xoxb-796400488764-457284032",
+    "990-myEbDupetgIU03445rEkwZA7"
+   ]
+  },
+  {
+   "id": "slack/dotenv_quoted",
+   "kind": "slack",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "xoxb-961891135370-833043219",
+    "002-KYxMKMacofq53OP610hDjeUd"
+   ]
+  },
+  {
+   "id": "slack/json_field",
+   "kind": "slack",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "xoxb-638254905529-896049679",
+    "133-tnpVtKnVoaOdVvHbhGl3cUsJ"
+   ]
+  },
+  {
+   "id": "slack/escaped_json",
+   "kind": "slack",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "xoxb-073370496244-483938121",
+    "723-nrNUlJWyTeqDkWACYxvFnqiW"
+   ]
+  },
+  {
+   "id": "slack/yaml_field",
+   "kind": "slack",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "xoxb-923230352552-921082573",
+    "747-v0HhuLb8uW63RlMejJAjPaZv"
+   ]
+  },
+  {
+   "id": "slack/auth_header",
+   "kind": "slack",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "xoxb-736960426401-983248156",
+    "282-sm4r1ENrSUjxAykFIne5uAgi"
+   ]
+  },
+  {
+   "id": "slack/url_credentials",
+   "kind": "slack",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "xoxb-596695314108-323938868",
+    "058-bvWIUtXM1ZJBYXpTRQwmsRRG"
+   ]
+  },
+  {
+   "id": "slack/cli_flag",
+   "kind": "slack",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "xoxb-723140666444-632333657",
+    "651-1JHXWFeyVDkTcJhjvPgPe70A"
+   ]
+  },
+  {
+   "id": "slack/query_param",
+   "kind": "slack",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "xoxb-083273350145-371790434",
+    "278-f1BuUxslByqrO2hcwwv8EwjQ"
+   ]
+  },
+  {
+   "id": "stripe/bare_prose",
+   "kind": "stripe",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "sk_live_9xeCbqjC",
+    "vDdOi3B5PwGNkf5X"
+   ]
+  },
+  {
+   "id": "stripe/env_line",
+   "kind": "stripe",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "sk_live_UymNeqVW",
+    "4KwUVRicXX0jzWnP"
+   ]
+  },
+  {
+   "id": "stripe/dotenv_quoted",
+   "kind": "stripe",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "sk_live_zc3Nl8fy",
+    "yaTbZdoRTvmRSoQr"
+   ]
+  },
+  {
+   "id": "stripe/json_field",
+   "kind": "stripe",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "sk_live_Da1XFM6h",
+    "jhWMG68bRdRdEhQG"
+   ]
+  },
+  {
+   "id": "stripe/escaped_json",
+   "kind": "stripe",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "sk_live_A3L8HkJ6",
+    "F4raA6wSmkonHJdv"
+   ]
+  },
+  {
+   "id": "stripe/yaml_field",
+   "kind": "stripe",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "sk_live_9kpVrC1K",
+    "PCj4zDwh3KnnDbLx"
+   ]
+  },
+  {
+   "id": "stripe/auth_header",
+   "kind": "stripe",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "sk_live_6kUx3TbG",
+    "KdyBJWOadFfqUgOb"
+   ]
+  },
+  {
+   "id": "stripe/url_credentials",
+   "kind": "stripe",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "sk_live_v2JSAg4a",
+    "GXfjxRg8nop0EAny"
+   ]
+  },
+  {
+   "id": "stripe/cli_flag",
+   "kind": "stripe",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "sk_live_WutGFPVY",
+    "CoVFFjqpMUV3ymOi"
+   ]
+  },
+  {
+   "id": "stripe/query_param",
+   "kind": "stripe",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "sk_live_LDuBoOoR",
+    "8QMdCzeKalwNJl2J"
+   ]
+  },
+  {
+   "id": "gitlab/bare_prose",
+   "kind": "gitlab",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "glpat-_wj_uGW",
+    "0sZCYdNicRgCE"
+   ]
+  },
+  {
+   "id": "gitlab/env_line",
+   "kind": "gitlab",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "glpat-K2KIEZH",
+    "Su37_IXkDQfe4"
+   ]
+  },
+  {
+   "id": "gitlab/dotenv_quoted",
+   "kind": "gitlab",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "glpat-SqlxUIl",
+    "wPnXeQjnu85PZ"
+   ]
+  },
+  {
+   "id": "gitlab/json_field",
+   "kind": "gitlab",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "glpat-dVW0lMe",
+    "ZA9-uv8bQnx6p"
+   ]
+  },
+  {
+   "id": "gitlab/escaped_json",
+   "kind": "gitlab",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "glpat-GRUWGsT",
+    "VfbazX1KoypfJ"
+   ]
+  },
+  {
+   "id": "gitlab/yaml_field",
+   "kind": "gitlab",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "glpat-Hgz4qpw",
+    "QGKMvcPOL_qHt"
+   ]
+  },
+  {
+   "id": "gitlab/auth_header",
+   "kind": "gitlab",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "glpat-061jo6v",
+    "cLU1uBEf1pPL7"
+   ]
+  },
+  {
+   "id": "gitlab/url_credentials",
+   "kind": "gitlab",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "glpat-wK1PiM6",
+    "4RwgEJ_c3a4TG"
+   ]
+  },
+  {
+   "id": "gitlab/cli_flag",
+   "kind": "gitlab",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "glpat-OGgiPJ2",
+    "b5Wm_kk2OxFrQ"
+   ]
+  },
+  {
+   "id": "gitlab/query_param",
+   "kind": "gitlab",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "glpat-ag8gqK2",
+    "6eYazO4seaAhE"
+   ]
+  },
+  {
+   "id": "huggingface/bare_prose",
+   "kind": "huggingface",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "hf_AXgK9e6UShEvdqT",
+    "IqQpcTrBnXH8KvxYbFX"
+   ]
+  },
+  {
+   "id": "huggingface/env_line",
+   "kind": "huggingface",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "hf_8sTi1XruVSH5yLz",
+    "JyazzS21smsB3Pydtvp"
+   ]
+  },
+  {
+   "id": "huggingface/dotenv_quoted",
+   "kind": "huggingface",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "hf_cKaipvF0sGYOeYE",
+    "at1eblYWWm6FB4MR0M7"
+   ]
+  },
+  {
+   "id": "huggingface/json_field",
+   "kind": "huggingface",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "hf_EjSGrHJ69D0eE2c",
+    "tKTLOPo5yPbVBwITpsw"
+   ]
+  },
+  {
+   "id": "huggingface/escaped_json",
+   "kind": "huggingface",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "hf_PrbRIIPKheoH42x",
+    "eKDVvE8hSDMGW3z1I4s"
+   ]
+  },
+  {
+   "id": "huggingface/yaml_field",
+   "kind": "huggingface",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "hf_UMoCwRSCt777X5m",
+    "QZH8F5LeqwYTX0E5zwa"
+   ]
+  },
+  {
+   "id": "huggingface/auth_header",
+   "kind": "huggingface",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "hf_EIWxdKPg4dcwTWY",
+    "n2p3XmUZWnxGBJQhdtC"
+   ]
+  },
+  {
+   "id": "huggingface/url_credentials",
+   "kind": "huggingface",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "hf_Yvno45RFDNF6GU7",
+    "pXyr5A7JjEYgHPhDsbR"
+   ]
+  },
+  {
+   "id": "huggingface/cli_flag",
+   "kind": "huggingface",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "hf_1ews5GAgQHQe4o2",
+    "sog2YhVBLqK4vxYnISR"
+   ]
+  },
+  {
+   "id": "huggingface/query_param",
+   "kind": "huggingface",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "hf_EvPrHarK6MvNkQd",
+    "Z9IIxOfDykyV8o7Vt4g"
+   ]
+  },
+  {
+   "id": "npm/bare_prose",
+   "kind": "npm",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "npm_veprE0xGcbZVvy5z",
+    "DRDRiQe8UFEPC90MHFwo"
+   ]
+  },
+  {
+   "id": "npm/env_line",
+   "kind": "npm",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "npm_9sO7XoXQUQQk4IYT",
+    "BHCDinH8lNGmQonqlYXD"
+   ]
+  },
+  {
+   "id": "npm/dotenv_quoted",
+   "kind": "npm",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "npm_4AOEmSVHb27Khce6",
+    "2zLuwgnkrIJtieQHzcqL"
+   ]
+  },
+  {
+   "id": "npm/json_field",
+   "kind": "npm",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "npm_jfngEexaegPkZVpI",
+    "4xTZXobf3xThPJC9MUAy"
+   ]
+  },
+  {
+   "id": "npm/escaped_json",
+   "kind": "npm",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "npm_ue4SIiytzxRlqUPI",
+    "UG8yvrym146pRxEAnpBW"
+   ]
+  },
+  {
+   "id": "npm/yaml_field",
+   "kind": "npm",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "npm_8yJ6w7GOtdyN7EkU",
+    "eovQYXfDJYq4Y9hsMPs7"
+   ]
+  },
+  {
+   "id": "npm/auth_header",
+   "kind": "npm",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "npm_mKP0ZhvgbuKBeuYg",
+    "o9ag8GQ95QA8o8aE8R3k"
+   ]
+  },
+  {
+   "id": "npm/url_credentials",
+   "kind": "npm",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "npm_07LVL0b9BxdTQUKV",
+    "C3GQXF4ny7EMWcTPysqU"
+   ]
+  },
+  {
+   "id": "npm/cli_flag",
+   "kind": "npm",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "npm_3I4FGm8yUlBI0KKX",
+    "a5UxjKvVlH1ixEFk6OwG"
+   ]
+  },
+  {
+   "id": "npm/query_param",
+   "kind": "npm",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "npm_fxUv58OAcXZAOWvj",
+    "clasLC5ngf7Bof8rgKXr"
+   ]
+  },
+  {
+   "id": "pypi/bare_prose",
+   "kind": "pypi",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "pypi-AgEIcHlwaS5vcmciYfDqkdbuSMB55J4MnLd",
+    "yStJOLnaAjpVSx9Z-SiLfi3Ikq49qfXvT5RmmOOM"
+   ]
+  },
+  {
+   "id": "pypi/env_line",
+   "kind": "pypi",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "pypi-AgEIcHlwaS5vcmcq-IqWz69tEdW3S5MFxga",
+    "LTZlYEh6nmUhXfYGOylx02v2Z0XVWoEbNgoPLad5"
+   ]
+  },
+  {
+   "id": "pypi/dotenv_quoted",
+   "kind": "pypi",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "pypi-AgEIcHlwaS5vcmcHt96DjkLJ1MErvCS7PGw",
+    "jKaKgZYmtrzkZoSGC7cVy0QgEUuMvZoEcuKEkZkg"
+   ]
+  },
+  {
+   "id": "pypi/json_field",
+   "kind": "pypi",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "pypi-AgEIcHlwaS5vcmcRI2wZDLsb04gJRM_5DHo",
+    "RmqP13CaEwVBkKR4b8OQuIQuO3bQ-hjh_8KC1_ZR"
+   ]
+  },
+  {
+   "id": "pypi/escaped_json",
+   "kind": "pypi",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "pypi-AgEIcHlwaS5vcmcxRpbXjrc6hNwGeOTvE7m",
+    "vcHuGhc94trGoB02x7nWGNUzphO0BEB50xs2mWQH"
+   ]
+  },
+  {
+   "id": "pypi/yaml_field",
+   "kind": "pypi",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "pypi-AgEIcHlwaS5vcmcGHVu3LoKtgg6ITBZ2R1F",
+    "-U5TR6P3SfSTlPhZPrrKBzTdN6UHrG8oI98Tw0Lj"
+   ]
+  },
+  {
+   "id": "pypi/auth_header",
+   "kind": "pypi",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "pypi-AgEIcHlwaS5vcmcq_eb1BFnPZTWJwMAe8NI",
+    "HXVQCBBE43BxZJqO_owj3l8HXmwwzcy0nB2pDiAE"
+   ]
+  },
+  {
+   "id": "pypi/url_credentials",
+   "kind": "pypi",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "pypi-AgEIcHlwaS5vcmc2QCq5VMra4rALbb_defd",
+    "IHm1diW24SxrLb0qqY2ZJ4C1WaE4-sb8GrIp4oL1"
+   ]
+  },
+  {
+   "id": "pypi/cli_flag",
+   "kind": "pypi",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "pypi-AgEIcHlwaS5vcmcrRlHfHGP-ag8o3EFg8CF",
+    "aywZwacClyJZcAL6UtuPGFDpJ17OXJatcOGIPTru"
+   ]
+  },
+  {
+   "id": "pypi/query_param",
+   "kind": "pypi",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "pypi-AgEIcHlwaS5vcmcnTYINQlbteXifBTlaHOK",
+    "9Lu8H84ewY00QOln3tOh6ve3c-uOa1qYg9GHdl_F"
+   ]
+  },
+  {
+   "id": "sendgrid/bare_prose",
+   "kind": "sendgrid",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "SG.V0SPaEp6cntDAAa15OmN-2.hIdvp9La",
+    "ORnTk2Kbf8qcD5NmpkH5Lu5RTDiB3H-DKM-"
+   ]
+  },
+  {
+   "id": "sendgrid/env_line",
+   "kind": "sendgrid",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "SG.e2_kU0NQHpHqVGLum83D4L.t5-e5MZi",
+    "-L9RG7cAuJAKS45BxUjVXf-WWmnjb9pD2gq"
+   ]
+  },
+  {
+   "id": "sendgrid/dotenv_quoted",
+   "kind": "sendgrid",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "SG.N5omY13XtUxmDbTYkEuJwa.aD5vU8PS",
+    "Hbe9iEV7njoiGgMSVGwdzKfbsqA8SeCz2Gb"
+   ]
+  },
+  {
+   "id": "sendgrid/json_field",
+   "kind": "sendgrid",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "SG.SM4OXWXmlSQqEESayEY09I.KKX0oYXK",
+    "wCY_XHvsTtrrboWupeoPVN3mz5cxfOpJtuF"
+   ]
+  },
+  {
+   "id": "sendgrid/escaped_json",
+   "kind": "sendgrid",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "SG.-zI3j4fx3N36cpdF6YYuNP.pc_JKqPH",
+    "bevQO3VEo-QrMRjtJSg0dS70SqC9s7lgz8J"
+   ]
+  },
+  {
+   "id": "sendgrid/yaml_field",
+   "kind": "sendgrid",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "SG.D1aYzapBKXQffdVSLtDZNt.Xa0GYVeh",
+    "rlwUmyuxWxB9v8VwtCC2jtmcfE8Wmyrwzwl"
+   ]
+  },
+  {
+   "id": "sendgrid/auth_header",
+   "kind": "sendgrid",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "SG.H_6TchkteUkwnSuBhiENgw.oxb4Ig6F",
+    "0Kz9jbLCa4KwwKQ7Dw222deijw-Pd8Ryvlz"
+   ]
+  },
+  {
+   "id": "sendgrid/url_credentials",
+   "kind": "sendgrid",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "SG.4YGggFiZC5UlopQunVwx4W.JmrMFitF",
+    "3b0IIqLMaxJyCrApmOk51g-dqaPOsiOEdXq"
+   ]
+  },
+  {
+   "id": "sendgrid/cli_flag",
+   "kind": "sendgrid",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "SG.3PSXibLbLPCxTZw6qIlj7f.6iQWUl5C",
+    "cRNyByQIRMGGuOG92Y3oEFLqcOwFYGsamcJ"
+   ]
+  },
+  {
+   "id": "sendgrid/query_param",
+   "kind": "sendgrid",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "SG.Glf8uEm2rxs_PFzX0dZSW9.lKrUDONS",
+    "8I2NqxmBniqw-oClY6Zt8yOmM002Tzwb1LL"
+   ]
+  },
+  {
+   "id": "docker/bare_prose",
+   "kind": "docker",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "dckr_pat_puo2iwnjm",
+    "7MxhksrxDukRA7WH2I"
+   ]
+  },
+  {
+   "id": "docker/env_line",
+   "kind": "docker",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "dckr_pat_6VPGJbsXr",
+    "d-8niXe3YAFmx7CNDs"
+   ]
+  },
+  {
+   "id": "docker/dotenv_quoted",
+   "kind": "docker",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "dckr_pat_S0AMjspyS",
+    "guVZ8sTgoQfnUYJqIr"
+   ]
+  },
+  {
+   "id": "docker/json_field",
+   "kind": "docker",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "dckr_pat_Uzo_RNQ3h",
+    "Fd_cqooJZorfzMhH1H"
+   ]
+  },
+  {
+   "id": "docker/escaped_json",
+   "kind": "docker",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "dckr_pat_xT2CZ-Dhp",
+    "e_6nepn0XPKQNurovF"
+   ]
+  },
+  {
+   "id": "docker/yaml_field",
+   "kind": "docker",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "dckr_pat_u15PGqTjr",
+    "nNxq2-VPmXsFJA23xm"
+   ]
+  },
+  {
+   "id": "docker/auth_header",
+   "kind": "docker",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "dckr_pat_8dINUMYYT",
+    "pK5Pu-0sVs_h0uKcXY"
+   ]
+  },
+  {
+   "id": "docker/url_credentials",
+   "kind": "docker",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "dckr_pat_WSHmEmoaf",
+    "E6nZ1eIV59_1km_XCV"
+   ]
+  },
+  {
+   "id": "docker/cli_flag",
+   "kind": "docker",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "dckr_pat_24j6Isxf8",
+    "oM_YiLiSE87FyGz2oS"
+   ]
+  },
+  {
+   "id": "docker/query_param",
+   "kind": "docker",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "dckr_pat_4yFsgyjJT",
+    "ABiFqwfLCbZzRAJ8jC"
+   ]
+  },
+  {
+   "id": "jwt/bare_prose",
+   "kind": "jwt",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "eyJnzFYnVCeAHJCuuQQI30F.eyJeaLXpighZARa3jI7kqnZoxqBO3VMyPgiVOqnjh",
+    "_41Ek9CGdXlbd-xPEW-Yfz.8FNMzzXtYZ73VTYgxVAdGJoHjWxzlfCJKDyheh-uhmA"
+   ]
+  },
+  {
+   "id": "jwt/env_line",
+   "kind": "jwt",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "eyJcWDeX90-xqhEnXirBO6D.eyJiCLt_8JfQZ1B5-pD3Dlxm8DVZzrdO1uFjmJIDk",
+    "F0WOAsLDpvLKJugKGaOUjN.0k9Y3Wlt6Ekbx8uqjxYJVBHbZQQfpMhWQwbP7aGI5-V"
+   ]
+  },
+  {
+   "id": "jwt/dotenv_quoted",
+   "kind": "jwt",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "eyJcCcWc_sPHT6l-QULYuZa.eyJfnARGFhGtc5xABe4oZg8y_vSl-EAhMe7yX6Ymk",
+    "0FjDOpfRdNUxEewI4LZBiy.TycO2waJQIKaw5UiXoc_Qp7vFVSCfGk3R1Sh45KcFpE"
+   ]
+  },
+  {
+   "id": "jwt/json_field",
+   "kind": "jwt",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "eyJOgzENpIbnPunyRvkYXbY.eyJmRBzf3HS4wqOJfr47CkYP8xjGRzHA4b-qjjhyV",
+    "1IonX1_fBsg1pzPb70YuPU.FIBeWlYLpEFthBnBrScdYjPiQ-0EMX4YGR6mJYQtz52"
+   ]
+  },
+  {
+   "id": "jwt/escaped_json",
+   "kind": "jwt",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "eyJ-fFhBUvlzbTGX4908f5s.eyJzzpZG4D6Ym2LpvSrXKRHGDnLDuGLrRgJbjSD5N",
+    "Ir6pR7cH8UjkmNk1gAG-8A.aDr-qH1YinzYgTqHJQfk45teiFGJ3xar074cJcph2U_"
+   ]
+  },
+  {
+   "id": "jwt/yaml_field",
+   "kind": "jwt",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "eyJzoeiddM6ikPfrSeBGpJE.eyJQCdlDf24H40k5uQkUEo57GW0elFsScVYA2Nap8",
+    "ENT0SHD01Y0RS3y4-cBpfI.fTgynXqx03_d0cumIAvwdbtELp7QbSIIKouF7Z3djcc"
+   ]
+  },
+  {
+   "id": "jwt/auth_header",
+   "kind": "jwt",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "eyJdo3FzZWQmXR3srcD0lqU.eyJret_QWn7wQpPh_kT8cknIRNX8s0cAx9CtxV0xW",
+    "K103islYf6NvLg2WYmMA_J.xSs02dpORv01D2hGWM7SbrtOdOlvXEzjhHDF-ItCHyK"
+   ]
+  },
+  {
+   "id": "jwt/url_credentials",
+   "kind": "jwt",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "eyJD_Cxv9QstY-GHynk3gMI.eyJKVayEf_dW417jIzGhInXd5nFgSw4BqD_xoZ_AO",
+    "eM3pLpOlR5UjZ650-sWPzu.rJQG1eeFyZ3nirYcKhCb-sDXRsTIQ8FpjODfXNKI7-5"
+   ]
+  },
+  {
+   "id": "jwt/cli_flag",
+   "kind": "jwt",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "eyJdjM_3OagkBXpjmdqHaSE.eyJXE5xFO1x-ndDa6G_wOnND9zAQdJ0ut8fCrJcxQ",
+    "JOPNrJ9ldd1jKk0CTMKpbh.6UWs__cODk1Feo_MfWWhX0TbWSmDbtw8h82s_-eS5rh"
+   ]
+  },
+  {
+   "id": "jwt/query_param",
+   "kind": "jwt",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "eyJJ-7-7SKPydyqdvKzHV5s.eyJpj352omlfpRaYLUhywSURuMk1SiDoSAxkhzM9R",
+    "Zaxlhj5xBqJve-A81S_hex.qOpQyai6zjPLjAAdgbKiN-3unbbqXz-X_t9gfWlqgAf"
+   ]
+  },
+  {
+   "id": "telegram/bare_prose",
+   "kind": "telegram",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "1104193526:6YUgTfwkhJE_",
+    "s_mHMMkJ3dawKvsO8dcVizm"
+   ]
+  },
+  {
+   "id": "telegram/env_line",
+   "kind": "telegram",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "5076418849:2IBrq1ehOZVV",
+    "aeezaw_S-XNfQ3m2uN-VHHy"
+   ]
+  },
+  {
+   "id": "telegram/dotenv_quoted",
+   "kind": "telegram",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "5338346588:P4XE-ppchbvz",
+    "szpv8ev2nqp8RKNz2JJmFO_"
+   ]
+  },
+  {
+   "id": "telegram/json_field",
+   "kind": "telegram",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "0077747915:EZdfxUqr8s_s",
+    "2gHHxI_tygPwVNgSHSprylK"
+   ]
+  },
+  {
+   "id": "telegram/escaped_json",
+   "kind": "telegram",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "4015448603:ylG64ABWFO01",
+    "bSIWrT5Roguc8QzAI56HLA7"
+   ]
+  },
+  {
+   "id": "telegram/yaml_field",
+   "kind": "telegram",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "7204704392:5bolHXOi7VJT",
+    "b9MOa8r1fU4YiGTws2giO0Q"
+   ]
+  },
+  {
+   "id": "telegram/auth_header",
+   "kind": "telegram",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "5268678081:aLTcGPrlDnxh",
+    "-wPOdJcUCBR_RfeqVyMUP3s"
+   ]
+  },
+  {
+   "id": "telegram/url_credentials",
+   "kind": "telegram",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "8136025852%3AalRC_WOdtgD",
+    "GCWgyQySi64PIa2SQ2-nzrJ7"
+   ]
+  },
+  {
+   "id": "telegram/cli_flag",
+   "kind": "telegram",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "2652146460:OQkddLh3Sklr",
+    "iMHVyQctcaILtWp2fJ6ZsAc"
+   ]
+  },
+  {
+   "id": "telegram/query_param",
+   "kind": "telegram",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "7657670893%3AcqnG-jeXKM0",
+    "vMlyR6QuX_6lB9hHuZ_eOYbT"
+   ]
+  },
+  {
+   "id": "discord/bare_prose",
+   "kind": "discord",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "Mw2q4uHRwROvBP9sjXA3I2qe.XyUGau.eQz",
+    "OeW5SRHJ30pfti3SY2IcbMD9Sv1BSsRkTbu"
+   ]
+  },
+  {
+   "id": "discord/env_line",
+   "kind": "discord",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "MTIqPhTdN1SJka7n1xt3WD1B.hrKkVx.kYK",
+    "ZNituXVPPcesBHPxOtqIZur09s_u4_lWho2"
+   ]
+  },
+  {
+   "id": "discord/dotenv_quoted",
+   "kind": "discord",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "MUvkW1aEfJdnlXau8VeVt-G3.XBkB_R.9FW",
+    "5J-jvrRFSsyPMmgtdp0FTGVdkIsaivL3MPu"
+   ]
+  },
+  {
+   "id": "discord/json_field",
+   "kind": "discord",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "MaduHgapTOjkNTDmO7EMWxA8.9RBWxK.zxU",
+    "Ic8wcR3kLWHobAqfvE_5PdJxfHYZsJBWRa2"
+   ]
+  },
+  {
+   "id": "discord/escaped_json",
+   "kind": "discord",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "MlD-H92BphwLRT6VQZ--oriQ.RTNwdf.oPt",
+    "i-zaUVaW3GFs_yftIqG6xBg5CqOoHMp8oTF"
+   ]
+  },
+  {
+   "id": "discord/yaml_field",
+   "kind": "discord",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "M_ORMlVBc1igNsnbmREqIvcD.REuXe5.BUX",
+    "HQNoRgfHEBw1aR0hu5kS4cXux2AMm0IDAnl"
+   ]
+  },
+  {
+   "id": "discord/auth_header",
+   "kind": "discord",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "MvTyPluSSNPmLsl4we49gSKq.PCFqqp.6nV",
+    "SEEy1rher5FBrK-obIV2u0v21IME5_St775"
+   ]
+  },
+  {
+   "id": "discord/url_credentials",
+   "kind": "discord",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "Mze2-2bhvgdv1hTgkkXilkSk.NPaD88.Z4z",
+    "hQf6X7dM72OMgzdQ_DA18aYEInjeVrQkVRl"
+   ]
+  },
+  {
+   "id": "discord/cli_flag",
+   "kind": "discord",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "MvCKv3_0SSEsHV9-TLRSPb1P.ceNOyE.SzM",
+    "wE5lomSv6E4N_9BsTddDOm_0yDcOOkjohon"
+   ]
+  },
+  {
+   "id": "discord/query_param",
+   "kind": "discord",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "MPuaX70SHoD0Ir1HC_CwxTMt.NDXjd3.mBB",
+    "UGYR3i4SsCJ4qBSKH3h64LoEqKCfNlabYn5"
+   ]
+  },
+  {
+   "id": "generic_b64_40/bare_prose",
+   "kind": "generic_b64_40",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "jV4G7w6Ix4uAR4Y+0Bo5",
+    "CxJku5Z64OaaKlBMv7UB"
+   ]
+  },
+  {
+   "id": "generic_b64_40/env_line",
+   "kind": "generic_b64_40",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "20zEMSNNC3c+I7jZtx6R",
+    "yVXz46roZoJ7uVqeYZlJ"
+   ]
+  },
+  {
+   "id": "generic_b64_40/dotenv_quoted",
+   "kind": "generic_b64_40",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "admbcKLO0v/NVQ+V83uQ",
+    "hvc08PS7CgGVASkmGa1k"
+   ]
+  },
+  {
+   "id": "generic_b64_40/json_field",
+   "kind": "generic_b64_40",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "0lGw1WFJMMO5kZEjZtxw",
+    "ZlZHXtYezmhdMITlt+L0"
+   ]
+  },
+  {
+   "id": "generic_b64_40/escaped_json",
+   "kind": "generic_b64_40",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "j0/HbZ2W9ep1Ji+PnyO+",
+    "/om9Zw9P5qmmyoZeSYgu"
+   ]
+  },
+  {
+   "id": "generic_b64_40/yaml_field",
+   "kind": "generic_b64_40",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "ladvH5KOWagL/AOr4/Vl",
+    "RZ64OVp0sXncwsEtrfQi"
+   ]
+  },
+  {
+   "id": "generic_b64_40/auth_header",
+   "kind": "generic_b64_40",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "r7bUtTGcH+SEPasd+eto",
+    "+qU3sPeLZJN0SQBWH+pX"
+   ]
+  },
+  {
+   "id": "generic_b64_40/url_credentials",
+   "kind": "generic_b64_40",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "Qyj6xBFM7AOeafAEBnsrO",
+    "BXQ%2FiBjj9XHLsFzKTy2"
+   ]
+  },
+  {
+   "id": "generic_b64_40/cli_flag",
+   "kind": "generic_b64_40",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "N2CasMW7D0XUyCjV3UkX",
+    "Cq6pfYWs1O2emuJes1oj"
+   ]
+  },
+  {
+   "id": "generic_b64_40/query_param",
+   "kind": "generic_b64_40",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "81aVgS0Cu53LbWIr0vcb",
+    "tRgSQk97UMcFdwZxrnaa"
+   ]
+  },
+  {
+   "id": "generic_hex_40/bare_prose",
+   "kind": "generic_hex_40",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "11c27ca52cd3f8b94484",
+    "32f4068445384e1f5866"
+   ]
+  },
+  {
+   "id": "generic_hex_40/env_line",
+   "kind": "generic_hex_40",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "a4181b43a2c7f8f276a4",
+    "0c574f62219836c41e82"
+   ]
+  },
+  {
+   "id": "generic_hex_40/dotenv_quoted",
+   "kind": "generic_hex_40",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "52b5ecfe6f3551992718",
+    "45885cd5b9b56bd0f3e5"
+   ]
+  },
+  {
+   "id": "generic_hex_40/json_field",
+   "kind": "generic_hex_40",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "b416b1cbc0065e2c3214",
+    "458a32ca719f67918b6e"
+   ]
+  },
+  {
+   "id": "generic_hex_40/escaped_json",
+   "kind": "generic_hex_40",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "6d30a9748e86275e3f9f",
+    "81ed70e8a364f3808b98"
+   ]
+  },
+  {
+   "id": "generic_hex_40/yaml_field",
+   "kind": "generic_hex_40",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "22003a7567659e4b12da",
+    "567d8e92194b91dcfb66"
+   ]
+  },
+  {
+   "id": "generic_hex_40/auth_header",
+   "kind": "generic_hex_40",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "5a203daeccd0a54500ec",
+    "ff4125f6e2e7b85cf43d"
+   ]
+  },
+  {
+   "id": "generic_hex_40/url_credentials",
+   "kind": "generic_hex_40",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "2b8ed2455137b6fcc1be",
+    "f7f07f9113c966237726"
+   ]
+  },
+  {
+   "id": "generic_hex_40/cli_flag",
+   "kind": "generic_hex_40",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "35959218003f548b2798",
+    "8c4eae1f90a64a5471db"
+   ]
+  },
+  {
+   "id": "generic_hex_40/query_param",
+   "kind": "generic_hex_40",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "d86a3bed237d16bab25a",
+    "86dc10f30688eed154b5"
+   ]
+  },
+  {
+   "id": "generic_hex_64/bare_prose",
+   "kind": "generic_hex_64",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "bba44dfcfe1e427c336653f69b464b5d",
+    "12780b595b790103ae68ae7d4fa478e6"
+   ]
+  },
+  {
+   "id": "generic_hex_64/env_line",
+   "kind": "generic_hex_64",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "99c4745776432161685c1d0b69c6a0fc",
+    "cc0451faa02cf2e04432f98cad9da14a"
+   ]
+  },
+  {
+   "id": "generic_hex_64/dotenv_quoted",
+   "kind": "generic_hex_64",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "cdb11de3adcbd842a35884e377c14135",
+    "fa87ea1a6efd7eff4d6347f0b4d062ee"
+   ]
+  },
+  {
+   "id": "generic_hex_64/json_field",
+   "kind": "generic_hex_64",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "3004c1bfe0f7ab25a07a449dd7da3635",
+    "d067b7b2d16a454b98bfa7013b432c22"
+   ]
+  },
+  {
+   "id": "generic_hex_64/escaped_json",
+   "kind": "generic_hex_64",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "2524c239cbdbbeb8344ad691a0af3a04",
+    "484624773cf7021a4dd406ed64459a3d"
+   ]
+  },
+  {
+   "id": "generic_hex_64/yaml_field",
+   "kind": "generic_hex_64",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "0abba2df54dfb6443eed2bad02019ca0",
+    "89d34a99308a84a26807be637e129f34"
+   ]
+  },
+  {
+   "id": "generic_hex_64/auth_header",
+   "kind": "generic_hex_64",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "e8e99b494a823b664a4a63f681a09403",
+    "08c51f17de7126d4d2fb5babf655bec4"
+   ]
+  },
+  {
+   "id": "generic_hex_64/url_credentials",
+   "kind": "generic_hex_64",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "1a0989d44758a269a6b9588f5f401b26",
+    "a48a1184d765e2d8220d257cdc5a3461"
+   ]
+  },
+  {
+   "id": "generic_hex_64/cli_flag",
+   "kind": "generic_hex_64",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "2a325e372a98ef4799bf502c9dc01f76",
+    "dcc8ed44fea08706e3c9c9e29475148e"
+   ]
+  },
+  {
+   "id": "generic_hex_64/query_param",
+   "kind": "generic_hex_64",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "e08bffeedd4f964d9d47a4af0001299a",
+    "68704c63f8ab9b59cae0fc973e3b9c91"
+   ]
+  },
+  {
+   "id": "short_password/env_line",
+   "kind": "short_password",
+   "context": "env_line",
+   "template": "export SERVICE_API_KEY=<<SECRET>>",
+   "secret": [
+    "5*O15M",
+    "XV#g5X"
+   ]
+  },
+  {
+   "id": "short_password/dotenv_quoted",
+   "kind": "short_password",
+   "context": "dotenv_quoted",
+   "template": "DB_PASSWORD=\"<<SECRET>>\"",
+   "secret": [
+    "6HpXYA",
+    "NLH@Z#"
+   ]
+  },
+  {
+   "id": "short_password/json_field",
+   "kind": "short_password",
+   "context": "json_field",
+   "template": "{\"access_token\": \"<<SECRET>>\", \"expires_in\": 3600}",
+   "secret": [
+    "^Z@wER",
+    "Zur5na"
+   ]
+  },
+  {
+   "id": "short_password/escaped_json",
+   "kind": "short_password",
+   "context": "escaped_json",
+   "template": "\"{\\\"client_secret\\\": \\\"<<SECRET>>\\\", \\\"ok\\\": true}\"",
+   "secret": [
+    "d@l2Xc",
+    "vDUJGs"
+   ]
+  },
+  {
+   "id": "short_password/yaml_field",
+   "kind": "short_password",
+   "context": "yaml_field",
+   "template": "client_secret: <<SECRET>>",
+   "secret": [
+    "lL8nxL",
+    "XV@aWG"
+   ]
+  },
+  {
+   "id": "short_password/auth_header",
+   "kind": "short_password",
+   "context": "auth_header",
+   "template": "curl -H 'Authorization: Bearer <<SECRET>>' https://api.example.test/v1/items",
+   "secret": [
+    "BV1CgT",
+    "msGbam"
+   ]
+  },
+  {
+   "id": "short_password/url_credentials",
+   "kind": "short_password",
+   "context": "url_credentials",
+   "template": "postgres://svc_user:<<SECRET>>@db.internal.example.test:5432/app",
+   "secret": [
+    "Y%21WqEEF",
+    "W%236%21A"
+   ]
+  },
+  {
+   "id": "short_password/cli_flag",
+   "kind": "short_password",
+   "context": "cli_flag",
+   "template": "tool login --token <<SECRET>> --region us-east-1",
+   "secret": [
+    "T5B#0J",
+    "E!pkYF"
+   ]
+  },
+  {
+   "id": "short_password/query_param",
+   "kind": "short_password",
+   "context": "query_param",
+   "template": "GET https://example.test/cb?state=abc&access_token=<<SECRET>>&x=1",
+   "secret": [
+    "LOg7BnF",
+    "cRa%40J"
+   ]
+  },
+  {
+   "id": "pem/openssh",
+   "kind": "private_key",
+   "context": "special",
+   "template": "here is the key:\n<<SECRET>>\nthanks",
+   "secret": [
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nmj5CRU51JlPd8Ln+RiCDh6/S25zkS+MWludSL+2gcbOuyCNC1HeoEwxeVA70TKbj\nX+W4d8cYh2TWgz8fnOyvwlrHExoukefu+fuVKdPtbccJB89By8U8oiIHvS2/ZXrq\nDbmHeKRUBVQxL+hpu6DBhkfPzwbXtN1POrRAUoKK6Yt93X5LQn+h96PKrCoF4sU",
+    "b\nDOY0iMNRTAFT2EJB2giTa+gAupMwxvb05ubP3Wpg1XGxfe5oJgpwOJk6VYO+6rUP\nOZVy5qqqtRNIKm3e4Gd3hM6dkeuD6oYRFxgMe6jbw4XGgWFpQ13fUB+r5iG493GH\nitwZMQa0/KD8yzEcdhVq6ADZk0am0rKOqoLIjvANm4OlUBmnM1unZPrCJ8gouCIL\n-----END OPENSSH PRIVATE KEY-----"
+   ]
+  },
+  {
+   "id": "pem/rsa_in_json",
+   "kind": "private_key",
+   "context": "special",
+   "template": "{\"key\": \"<<SECRET>>\"}",
+   "secret": [
+    "-----BEGIN RSA PRIVATE KEY-----\\nDxR/8Cg9+oLV9CmhHNLlF6YytfJwPcQF/mho6UTOYUN6VWEnl+X5tilxphf06X0Z\\nDGURo6gxfPQJIRl0zT7xNrDDf6qTRDaSUo4XD8n9IJDt+BpZZ7RsaQCKMnQn2Tet\\n1Dv5MLRWFW8AFvwApfdtb/H67gLvXQ+oTKgmU7WXsJiXi5YdUqwgAfr3vYOBjFRd",
+    "\\n+KEMJc3H1yQP7kqJQUlbD3jfUrEy9KSG9IdAbmzcwrWP9aca+rdjdvCPdO9Zk8RC\\nPTGdHgJTkFDR04xbajeWL6mxxAskPUzjyHQjo4zZjNC0+ZXUne2g9Bm1ewg5xLpm\\nYhMynljuXKj+4ITV8DZ69oRFZq7SXdEmIHmcnR0iLFWt9zTrp2bHTDrAUnMat245\\n-----END RSA PRIVATE KEY-----"
+   ]
+  },
+  {
+   "id": "pem/pgp",
+   "kind": "private_key",
+   "context": "special",
+   "template": "<<SECRET>>",
+   "secret": [
+    "-----BEGIN PGP PRIVATE KEY BLOCK-----\n7KbAP87jhOesxzyD1mjs88lSnDN/PwPENzidlB6Zv1u2pAiLr3bCCKJZ9eP5LBWA\n4WYtKTu9h/X1IXV4KkErmglsfiOBx42RveTraLkD1+S8vaYmooAinBc3jz0w50jI\nymr6NIaU7dqjuubnTs0rkYUi5dpdqDApdIwf+ew4crbeh8XemJQ10EHSz8f7/m3",
+    "b\n2HjDykJRuDLS3Rssg3HQRfKT3J3ISKVrD/ylCDSju2zcR+JAsi3YWWVQwZiLzk/W\n2WzWeJ4ebyQjfFMMbyVeLZYDNYxynFrMrY7mbonKMrj3YsTW9tErU+nrXSnn8MnJ\nGXUqw5F/hE6FmgL5iQ6i/92/2Kghw5Z8sUmWg38KZ34ML9zBo63c16DBKrZQtmQe\n-----END PGP PRIVATE KEY BLOCK-----"
+   ]
+  },
+  {
+   "id": "pem/unterminated",
+   "kind": "private_key",
+   "context": "special",
+   "template": "pasted: <<SECRET>>",
+   "secret": [
+    "-----BEGIN EC PRIVATE KEY-----\nFDXlrowwtEmHJxjt6Io9H7k5az9RjYAs",
+    "6fWxwxrSM40py10mVDub8S/ygxeXa+3X\nJRhVZ34mvBopgN+vb+TG5Stu7NRZgi"
+   ]
+  },
+  {
+   "id": "url/redis_empty_user",
+   "kind": "special",
+   "context": "special",
+   "template": "REDIS_URL redis://:<<SECRET>>@cache.example.test:6379/0",
+   "secret": [
+    "iXeSiAPnCkqt",
+    "9LnkVnhbnXyi"
+   ]
+  },
+  {
+   "id": "url/mongodb_srv",
+   "kind": "special",
+   "context": "special",
+   "template": "mongodb+srv://app:<<SECRET>>@cluster0.example.test/db",
+   "secret": [
+    "MNgaFaAt",
+    "HZ899m3w"
+   ]
+  },
+  {
+   "id": "url/password_with_slash",
+   "kind": "special",
+   "context": "special",
+   "template": "https://deploy:<<SECRET>>@git.example.test/repo.git",
+   "secret": [
+    "fmP5LL9X",
+    "/D1pRvUgF"
+   ]
+  },
+  {
+   "id": "header/cookie_pairs",
+   "kind": "special",
+   "context": "special",
+   "template": "Cookie: theme=dark; <<SECRET>>",
+   "secret": [
+    "sessionid=X4tbBs1yJBNNA4CCtxA9cuWTV21I1uWn;",
+    " csrftoken=jgVSx2AKo22LWJF73keKYkIjdkZ4xLoz"
+   ]
+  },
+  {
+   "id": "header/set_cookie",
+   "kind": "special",
+   "context": "special",
+   "template": "Set-Cookie: <<SECRET>>; Path=/; HttpOnly",
+   "secret": [
+    "__Host-sid=NQC4TO2kDYlRf-",
+    "WleJBXwj98_jc12Pm2AvtfRVcp"
+   ]
+  },
+  {
+   "id": "header/x_api_key",
+   "kind": "special",
+   "context": "special",
+   "template": "x-api-key: <<SECRET>>",
+   "secret": [
+    "pgSagafCiEVH8Msv",
+    "ioqfUqbjg8XU5uqt"
+   ]
+  },
+  {
+   "id": "header/authorization_raw",
+   "kind": "special",
+   "context": "special",
+   "template": "\"Authorization\": \"<<SECRET>>\"",
+   "secret": [
+    "02o4zyiujVFw",
+    "rPzk5z9r0317"
+   ]
+  },
+  {
+   "id": "header/basic",
+   "kind": "special",
+   "context": "special",
+   "template": "Authorization: Basic <<SECRET>>",
+   "secret": [
+    "VG4Q3l8H57aR/Q3",
+    "6PCLhT4yYI2Ph=="
+   ]
+  },
+  {
+   "id": "phrase/password_is",
+   "kind": "special",
+   "context": "special",
+   "template": "My new password is <<SECRET>>. Do not share it.",
+   "secret": [
+    "pKEMd",
+    "X4264!"
+   ]
+  },
+  {
+   "id": "phrase/api_key_was",
+   "kind": "special",
+   "context": "special",
+   "template": "the api key was <<SECRET>> before rotation",
+   "secret": [
+    "wbWCNCOyc17AGl",
+    "9L2Ea7KakkBtWu"
+   ]
+  },
+  {
+   "id": "flag/curl_user",
+   "kind": "special",
+   "context": "special",
+   "template": "curl -u admin:<<SECRET>> https://ci.example.test/api",
+   "secret": [
+    "y3WY8Ms",
+    "EsuEwHp"
+   ]
+  },
+  {
+   "id": "flag/auth_token_flag",
+   "kind": "special",
+   "context": "special",
+   "template": "gh-runner register --auth-token <<SECRET>>",
+   "secret": [
+    "Y0eCbAq56xVris",
+    "yBEsB1lUznWoQf2"
+   ]
+  },
+  {
+   "id": "flag/password_equals",
+   "kind": "special",
+   "context": "special",
+   "template": "mysqldump --password=<<SECRET>> app",
+   "secret": [
+    "MEqIPI",
+    "HAzX1c"
+   ]
+  },
+  {
+   "id": "assign/quoted_semicolon",
+   "kind": "special",
+   "context": "special",
+   "template": "DB_PASS=\"<<SECRET>>\"",
+   "secret": [
+    "AQSH3q;f4",
+    "i9Jl,Gedw"
+   ]
+  },
+  {
+   "id": "assign/passphrase_spaces",
+   "kind": "special",
+   "context": "special",
+   "template": "passphrase: '<<SECRET>>'",
+   "secret": [
+    "correct horse ba",
+    "ttery staple 681"
+   ]
+  },
+  {
+   "id": "assign/python_kwarg",
+   "kind": "special",
+   "context": "special",
+   "template": "client.login(user=\"svc\", password=\"<<SECRET>>\")",
+   "secret": [
+    "128cBCt6",
+    "Dz9JLBF5"
+   ]
+  },
+  {
+   "id": "assign/go_walrus",
+   "kind": "special",
+   "context": "special",
+   "template": "token := \"<<SECRET>>\"",
+   "secret": [
+    "tTj3GQfOJ1ixRQ6",
+    "7015B2fN8CoWUaQ"
+   ]
+  },
+  {
+   "id": "assign/connection_string",
+   "kind": "special",
+   "context": "special",
+   "template": "Server=db1;Database=app;User Id=svc;Password=<<SECRET>>;",
+   "secret": [
+    "VAf9jo2",
+    "6SbTEoA"
+   ]
+  },
+  {
+   "id": "assign/aws_secret",
+   "kind": "special",
+   "context": "special",
+   "template": "aws_secret_access_key = <<SECRET>>",
+   "secret": [
+    "Y22zXYH+Fspz/86CGTor",
+    "y30s9cwhJ6DJhVNIa1Cz"
+   ]
+  },
+  {
+   "id": "assign/sentry_dsn",
+   "kind": "special",
+   "context": "special",
+   "template": "SENTRY_DSN=https://<<SECRET>>@o1.ingest.example.test/42",
+   "secret": [
+    "06c3e9020d11ac92",
+    "5320fe133e2fb902"
+   ]
+  },
+  {
+   "id": "assign/letters_only_mixed_case",
+   "kind": "special",
+   "context": "special",
+   "template": "smtp_password: <<SECRET>>",
+   "secret": [
+    "qwzRtP",
+    "lKmnBV"
+   ]
+  },
+  {
+   "id": "query/aws_signature",
+   "kind": "special",
+   "context": "special",
+   "template": "https://bucket.example.test/o.bin?X-Amz-Expires=300&X-Amz-Signature=<<SECRET>>",
+   "secret": [
+    "fc1d3f6cbc6cc9887af520224004e5a2",
+    "9d9454c719ad775ce18426b694ba9d02"
+   ]
+  },
+  {
+   "id": "hex/0x_private_key",
+   "kind": "special",
+   "context": "special",
+   "template": "wallet key 0x<<SECRET>> (do not paste)",
+   "secret": [
+    "58b03907543c2413e8cbdf7946063f62",
+    "d500393725e8ef593099a626cebfad5b"
+   ]
+  },
+  {
+   "id": "provider/slack_webhook",
+   "kind": "special",
+   "context": "special",
+   "template": "notify via <<SECRET>>",
+   "secret": [
+    "https://hooks.slack.com/services/T1q5I",
+    "iGgh/BsoAkSOOn/aYvfLOCWZb85p0djd8Q753L6"
+   ]
+  },
+  {
+   "id": "provider/google_oauth_secret",
+   "kind": "special",
+   "context": "special",
+   "template": "client secret <<SECRET>>",
+   "secret": [
+    "GOCSPX-rRPj8RwWYe",
+    "f1gK13vI6vDkcSLrap"
+   ]
+  },
+  {
+   "id": "provider/google_access_token",
+   "kind": "special",
+   "context": "special",
+   "template": "token ya29 => <<SECRET>>",
+   "secret": [
+    "ya29.vYPpGXo_uyN6lxVq3DzzjHy9Rh8",
+    "r5ehJHQ-0bU-vjLvXPVr3ww0L8Nwe7zqV"
+   ]
+  },
+  {
+   "id": "repeat/named_then_bare",
+   "kind": "special",
+   "context": "special",
+   "template": "export DB_PASSWORD=z4sp5agGsn9\nlater I typed <<SECRET>> again",
+   "secret": [
+    "z4sp5",
+    "agGsn9"
+   ]
+  },
+  {
+   "id": "assign/leading_slash_b64",
+   "kind": "special",
+   "context": "special",
+   "template": "export DEPLOY_SECRET=<<SECRET>>",
+   "secret": [
+    "/B9Is1TGhVjXamtrIrXB",
+    "uHYlRkMqVAX9fl1gAmfh"
+   ]
+  },
+  {
+   "id": "fallback/after_equals",
+   "kind": "special",
+   "context": "special",
+   "template": "export BUILD_ARG=<<SECRET>>",
+   "secret": [
+    "tewsnZJMi8OzoeycuoQn",
+    "566dPQnjm8detVcQn99C"
+   ]
+  },
+  {
+   "id": "fallback/camel_run_inside_random",
+   "kind": "special",
+   "context": "special",
+   "template": "blob <<SECRET>> end",
+   "secret": [
+    "DCb6aCwMmJN9XbcdefG",
+    "hijkDzr38BlWxywll57"
+   ]
+  },
+  {
+   "id": "generic/bare_b64_slashes",
+   "kind": "special",
+   "context": "special",
+   "template": "blob <<SECRET>> end",
+   "secret": [
+    "HY9zfYIfmUfM/mns4RmW",
+    "dgcjLGW/2NFCUaTa7YrD"
+   ]
+  }
+ ],
+ "benign": [
+  {
+   "id": "commit_sha_full",
+   "text": "The merge commit is 9fceb02d0ae598e95dc970b74767f19372d61af8."
+  },
+  {
+   "id": "commit_sha_short",
+   "text": "Fixed in d3844d57, see PR #333."
+  },
+  {
+   "id": "git_log_line",
+   "text": "commit 4c4d80e9a7c1b2f3e4d5a6b7c8d9e0f1a2b3c4d5 (HEAD -> main, origin/main)"
+  },
+  {
+   "id": "sha256_digest",
+   "text": "image digest sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+  },
+  {
+   "id": "pip_hash",
+   "text": "--hash=sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+  },
+  {
+   "id": "gh_json_oid",
+   "text": "{\"headRefOid\": \"9fceb02d0ae598e95dc970b74767f19372d61af8\", \"state\": \"MERGED\"}"
+  },
+  {
+   "id": "git_checkout",
+   "text": "git checkout 9fceb02d0ae598e95dc970b74767f19372d61af8 -- src/lib.rs"
+  },
+  {
+   "id": "commit_url_path",
+   "text": "see https://github.com/example-org/example-repo/commit/9fceb02d0ae598e95dc970b74767f19372d61af8 for it"
+  },
+  {
+   "id": "sha256sum_line",
+   "text": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae  dist/app-1.2.0.tar.gz"
+  },
+  {
+   "id": "repeat_cued_hash",
+   "text": "commit 9fceb02d0ae598e95dc970b74767f19372d61af8 landed; 9fceb02d0ae598e95dc970b74767f19372d61af8 is on main"
+  },
+  {
+   "id": "sri_integrity",
+   "text": "\"integrity\": \"sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==\""
+  },
+  {
+   "id": "uuid",
+   "text": "session 01a27266-7652-76ad-9da0-60e28c0031e8 ended"
+  },
+  {
+   "id": "pr_url",
+   "text": "https://github.com/example-org/example-repo/pull/412#issuecomment-2219988776"
+  },
+  {
+   "id": "path",
+   "text": "crates/yantrikdb-core/src/engine/tests/backpressure_lifecycle.rs:618"
+  },
+  {
+   "id": "camel_path",
+   "text": "src/main/java/com/Example/FooBar2Service/RecallCandidateImpl.java"
+  },
+  {
+   "id": "windows_path",
+   "text": "C:\\Users\\dana\\AppData\\Local\\Programs\\Tool\\tool.exe"
+  },
+  {
+   "id": "secrets_file_path",
+   "text": "--token-file /run/secrets/registry_token"
+  },
+  {
+   "id": "pytest_line",
+   "text": "==== 412 passed, 3 skipped, 1 warning in 58.21s ===="
+  },
+  {
+   "id": "cargo_line",
+   "text": "test result: ok. 1873 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out"
+  },
+  {
+   "id": "version",
+   "text": "engine 0.28.0 + plugin 0.30.0 + mcp 0.31.0"
+  },
+  {
+   "id": "prose_token",
+   "text": "The token: expired yesterday, so the password reset failed."
+  },
+  {
+   "id": "prose_key",
+   "text": "The key idea is that the secret to good recall is storing more."
+  },
+  {
+   "id": "prose_password_is",
+   "text": "My password is incorrect, apparently."
+  },
+  {
+   "id": "prose_authorization",
+   "text": "Authorization: required for this endpoint."
+  },
+  {
+   "id": "placeholder",
+   "text": "export OPENAI_API_KEY=<your-key-here>  # or ${OPENAI_API_KEY}"
+  },
+  {
+   "id": "placeholder_subshell",
+   "text": "export API_KEY=$(cat ~/.config/tool/key)"
+  },
+  {
+   "id": "placeholder_yaml_ref",
+   "text": "api_key: ${API_KEY}"
+  },
+  {
+   "id": "metavar_flag",
+   "text": "usage: tool login --token TOKEN --password PASSWORD"
+  },
+  {
+   "id": "env_var_ref",
+   "text": "password = os.environ['DB_PASSWORD']"
+  },
+  {
+   "id": "env_get_ref",
+   "text": "password = os.environ.get(\"DB_PASSWORD\")"
+  },
+  {
+   "id": "attr_ref",
+   "text": "token = self.token; secret = req.body.accessToken"
+  },
+  {
+   "id": "max_tokens_count",
+   "text": "max_tokens: 100000000 and total_tokens=128000"
+  },
+  {
+   "id": "token_count",
+   "text": "max_tokens=4096 and token_budget: 600"
+  },
+  {
+   "id": "tokenized_identifier",
+   "text": "tokenizedText = normalise(text)"
+  },
+  {
+   "id": "identifier",
+   "text": "see test_record_batch_stamps_each_item_and_refuses_the_batch_on_a_bad_key for the case"
+  },
+  {
+   "id": "camel",
+   "text": "The class DefaultRecallCandidateSelectionStrategyFactoryBuilder2 is unused."
+  },
+  {
+   "id": "base36_id",
+   "text": "run id 20261213T204100Z-longmemeval-full-both-shard-3"
+  },
+  {
+   "id": "email",
+   "text": "ask dana@example.test about it"
+  },
+  {
+   "id": "url_port_path",
+   "text": "GET http://localhost:8080/api/v1/items?limit=50 returned 200"
+  },
+  {
+   "id": "markdown_link",
+   "text": "[docs](https://docs.example.test/guide/getting-started#install)"
+  },
+  {
+   "id": "docker_user_ids",
+   "text": "docker run -u 1000:1000 example/image:1.2"
+  },
+  {
+   "id": "redacted_already",
+   "text": "export GITHUB_TOKEN=[REDACTED:github_token] and Bearer [REDACTED:bearer_token]"
+  },
+  {
+   "id": "camel_identifier_value",
+   "text": "applicationId: squareApplicationId, accessToken: squareAccessToken }));"
+  },
+  {
+   "id": "string_concat_key",
+   "text": "\"GOOGLE_API_KEY=\"+credential.ApiKey,"
+  },
+  {
+   "id": "rust_path_call",
+   "text": "let text_tokens = crate::graph::tokenize(&text);"
+  },
+  {
+   "id": "rust_type_annotation",
+   "text": "    encryption_key: Option<[u8; 32]>,"
+  },
+  {
+   "id": "rust_assoc_fn",
+   "text": "the rand_core feature enables SigningKey::generate."
+  },
+  {
+   "id": "words_value",
+   "text": "\"YANTRIKDB_TOKEN\": \"profile-b-token\","
+  },
+  {
+   "id": "elided_value",
+   "text": "YANTRIKDB_INTEGRATION_TOKEN=ydb_live... \\"
+  },
+  {
+   "id": "curl_user_placeholder",
+   "text": "# curl -u user:password / --user user:password"
+  },
+  {
+   "id": "elided_readme",
+   "text": "YANTRIKDB_TOKEN=ydb_abc123..."
+  },
+  {
+   "id": "angle_placeholder",
+   "text": "use @unlimited or @tokens=<positive integer>"
+  },
+  {
+   "id": "subshell_with_spaces",
+   "text": "export YANTRIKDB_API_KEY=$(python -c \"import secrets; print(secrets.token_urlsafe(32))\")"
+  },
+  {
+   "id": "format_spec",
+   "text": "print(f\"    Total text tokens:    {full_tokens:>8,}\")"
+  },
+  {
+   "id": "name_closing_call",
+   "text": "yield f\"data: {json.dumps({'token': token})}\n\n\""
+  },
+  {
+   "id": "youtube_playlist",
+   "text": "<https://www.youtube.com/playlist?list=PLKI1h_nAkaQoDzGe4_pk-NCk8KsbQdiyc>"
+  },
+  {
+   "id": "empty",
+   "text": ""
+  }
+ ],
+ "hex_cases": [
+  {
+   "id": "commit_cue",
+   "text": "commit 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": true
+  },
+  {
+   "id": "sha256_cue",
+   "text": "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+   "cue_kept": true
+  },
+  {
+   "id": "url_path",
+   "text": "https://example.test/o/r/commit/9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": true
+  },
+  {
+   "id": "oid_json",
+   "text": "{\"oid\": \"9fceb02d0ae598e95dc970b74767f19372d61af8\"}",
+   "cue_kept": true
+  },
+  {
+   "id": "bare_40",
+   "text": "use 9fceb02d0ae598e95dc970b74767f19372d61af8 for it",
+   "cue_kept": false
+  },
+  {
+   "id": "bare_32",
+   "text": "value d41d8cd98f00b204e9800998ecf8427e here",
+   "cue_kept": false
+  },
+  {
+   "id": "ahead_is_not_head",
+   "text": "ahead 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": false
+  },
+  {
+   "id": "after_secret_word",
+   "text": "the key at 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": false
+  },
+  {
+   "id": "commit_was_cue",
+   "text": "The merge commit was 9fceb02d0ae598e95dc970b74767f19372d61af8.",
+   "cue_kept": true
+  },
+  {
+   "id": "merged_as_cue",
+   "text": "Merged as 9fceb02d0ae598e95dc970b74767f19372d61af8 after CI went green.",
+   "cue_kept": true
+  },
+  {
+   "id": "reverted_to_cue",
+   "text": "We reverted to 9fceb02d0ae598e95dc970b74767f19372d61af8 yesterday.",
+   "cue_kept": true
+  },
+  {
+   "id": "id_was_no_cue",
+   "text": "The id was 9fceb02d0ae598e95dc970b74767f19372d61af8 in that row.",
+   "cue_kept": false
+  },
+  {
+   "id": "git_pr_branch_arrow",
+   "text": "PR #425 \"pin fact_key_heads\" (branch fix/fact-key-heads-index) -> 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": true
+  },
+  {
+   "id": "git_tag",
+   "text": "tag v0.36.0 points at 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": true
+  },
+  {
+   "id": "git_word_with_secret_word",
+   "text": "release token 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": false
+  },
+  {
+   "id": "git_env_name_secret",
+   "text": "PR #12 set CACHE_KEY 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": false
+  },
+  {
+   "id": "arrow_alone_is_no_cue",
+   "text": "user42 -> 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": false
+  },
+  {
+   "id": "git_context_32_hex_needs_hash_cue",
+   "text": "PR #425 (branch fix/x) -> d41d8cd98f00b204e9800998ecf8427e",
+   "cue_kept": false
+  },
+  {
+   "id": "git_context_assignment_label",
+   "text": "PR #12 value: 9fceb02d0ae598e95dc970b74767f19372d61af8",
+   "cue_kept": false
+  },
+  {
+   "id": "git_context_handling_word",
+   "text": "release 0.36.0 -> 9fceb02d0ae598e95dc970b74767f19372d61af8  # do not share",
+   "cue_kept": false
+  }
+ ],
+ "short_sha": [
+  "Fixed in d3844d57, see PR #333.",
+  "HEAD is now at dc67186 recall: native embedded time window",
+  "cherry-picked 1234567890abcdef1234567890abcde (31 chars)"
+ ],
+ "exact": [
+  {
+   "input": "export GITHUB_TOKEN=<<SECRET>>",
+   "secret": [
+    "ghp_WA30Fq4dNJCvU7cn",
+    "RVEsRzDS7mILOzbfMHIS"
+   ],
+   "expected": "export GITHUB_TOKEN=[REDACTED:secret_assignment]"
+  },
+  {
+   "input": "I pasted <<SECRET>> by mistake",
+   "secret": [
+    "ghp_mWz8wEZB5Y3uZHvI",
+    "yML4GkCPxDsdPIlezk0C"
+   ],
+   "expected": "I pasted [REDACTED:github_token] by mistake"
+  },
+  {
+   "input": "Authorization: Bearer <<SECRET>>",
+   "secret": [
+    "IYcOTLGFyLgsMfp6o4bz",
+    "0NAIEA89rtaCIybXZeGU"
+   ],
+   "expected": "Authorization: Bearer [REDACTED:auth_header]"
+  },
+  {
+   "input": "postgres://app:<<SECRET>>@db.example.test/app",
+   "secret": [
+    "ykHoDTp1",
+    "xgbHgck0"
+   ],
+   "expected": "postgres://app:[REDACTED:url_credentials]@db.example.test/app"
+  },
+  {
+   "input": "key <<SECRET>> ok",
+   "secret": [
+    "AKIAI64H3D",
+    "2J80ITSZ3C"
+   ],
+   "expected": "key [REDACTED:aws_access_key_id] ok"
+  },
+  {
+   "input": "use <<SECRET>> now",
+   "secret": [
+    "771cab954e11405e45b7",
+    "ac71a43ad7e4ad239e24"
+   ],
+   "expected": "use [REDACTED:ambiguous_hex] now"
+  }
+ ],
+ "known_misses": [
+  {
+   "id": "short_password/bare_prose",
+   "kind": "short_password",
+   "context": "bare_prose",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "N1gEee",
+    "Uv6mnL"
+   ],
+   "why": "a context-free 12-character password is below the 32-character entropy floor; no pattern can tell it from a word"
+  },
+  {
+   "id": "bare_letters_password",
+   "template": "I ran the deploy with <<SECRET>> and it worked.",
+   "secret": [
+    "kdsqrz",
+    "dkmnjt"
+   ],
+   "why": "a context-free all-letter password is indistinguishable from a word"
+  }
+ ]
+}

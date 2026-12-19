@@ -86,8 +86,32 @@ def test_a_defined_skill_is_a_rule_not_an_observation(embedded_module):
 
 
 def test_the_http_backend_sets_the_same_claim(client_module):
-    """The transport must not decide whether a record carries provenance."""
-    import inspect
-    src = inspect.getsource(client_module.YantrikDBClient.remember)
-    assert 'setdefault("temporal_kind", "observation")' in src
-    assert 'setdefault("confidence_basis", "asserted")' in src
+    """The transport must not decide whether a record carries provenance.
+
+    Behavioural: capture the body the client would send. The old version read
+    the method's source with inspect.getsource — that pinned an implementation
+    detail and could pass while the request was wrong.
+    """
+    cfg = client_module.YantrikDBConfig()
+    cfg.mode = "http"
+    cfg.url = "http://127.0.0.1:9"
+    client = client_module.YantrikDBClient(cfg)
+    captured = {}
+
+    def fake_request(method, path, body=None, **kwargs):
+        captured.update(method=method, path=path, body=body)
+        return {"rid": "rid-http"}
+
+    client._request = fake_request
+    client.remember(
+        "hello", source="system", author="subagent",
+        mechanism="hermes_delegation", basis="inference",
+    )
+
+    body = captured["body"]
+    assert captured["path"] == "/v1/remember"
+    assert body["source"] == "system"
+    assert body["metadata"]["author"] == "subagent"
+    assert body["metadata"]["source"] == "hermes_delegation"
+    assert body["metadata"]["confidence_basis"] == "inference"
+    assert "certainty" not in body, "certainty is not part of this patch"

@@ -17,32 +17,37 @@ isn't installed (CI's unit lane mocks the engine).
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
 from pathlib import Path
 
 import pytest
 
+try:
+    from _engine_probe import engine_available
+except ImportError:  # pragma: no cover
+    from tests._engine_probe import engine_available
+
 _REPO = Path(__file__).resolve().parent.parent
 _BENCH = _REPO / "benchmarks"
 
 
-def _engine_available() -> bool:
-    saved = list(sys.path)
-    try:
-        for entry in ("", str(_REPO)):
-            while entry in sys.path:
-                sys.path.remove(entry)
-        return importlib.util.find_spec("yantrikdb._yantrikdb_rust") is not None
-    except (ImportError, ValueError):
-        return False
-    finally:
-        sys.path[:] = saved
+# The availability probe lives in one place: one process-wide answer,
+# independent of which package has already been imported.
+_engine_available = engine_available
 
+
+
+# A skip is honest in a unit lane and dishonest in a lane that claims to test the
+# engine: `YANTRIKDB_REQUIRE_NATIVE_ENGINE=1` turns it into a collection error
+# instead of hundred silent absences (see tests/_engine_probe.py).
+try:  # pytest puts tests/ on sys.path; a direct import does not
+    from _engine_probe import engine_skipif as _engine_gate
+except ImportError:  # pragma: no cover
+    from tests._engine_probe import engine_skipif as _engine_gate
 
 pytestmark = pytest.mark.skipif(
-    not _engine_available(), reason="native yantrikdb engine wheel not installed",
+    _engine_gate(), reason="native yantrikdb engine wheel not installed",
 )
 
 
