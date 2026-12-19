@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 
 ## [Unreleased]
 
+### Host-generated turns (#190)
+
+The plugin skips host notices and leaves both the notice and the assistant's
+reply out of the recent-turn buffer. A later “yes” cannot confirm that reply
+for fact extraction. With `capture=conversation` or `full`, the ledger still
+keeps the reply as assistant output, including replies to delegation results.
+
 ## [0.37.0] — 2026-12-16 — the recall tool finds identifiers: ledger quotes, commit SHAs kept, leaner hits
 
 ### Why
