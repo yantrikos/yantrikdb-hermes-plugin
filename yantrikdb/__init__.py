@@ -2407,14 +2407,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
             {
                 "key": "capture",
                 "description": (
-                    "How much of each conversation is kept automatically: 'off'; "
-                    "'user' (default: the user turn goes to the main store, as "
-                    "before); 'conversation' (also every user and assistant message "
-                    "in a separate ledger store; the main store still gets the user "
-                    "turn); 'full' (also the scrubbed, clipped tool output). "
-                    "Embedded mode only; HTTP mode behaves as 'user'."
+                    "Embedded mode defaults to 'conversation'. It stores user turns "
+                    "in the main store and scrubbed user and assistant messages in a "
+                    "separate ledger. Choose 'user' to skip the ledger, 'off' to "
+                    "disable turn capture or 'full' to include scrubbed tool output. "
+                    "HTTP mode has no ledger and treats 'conversation' and 'full' as 'user'."
                 ),
-                "default": "user",
+                "default": "conversation",
                 "env_var": "YANTRIKDB_CAPTURE",
             },
             {
