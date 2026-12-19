@@ -181,7 +181,7 @@ def test_delegation_result_points_at_its_delegate_record(make_provider):
 
 @_needs_engine
 def test_capture_user_writes_no_src_on_any_path(make_provider):
-    p = make_provider(capture_delegations=True)
+    p = make_provider(capture="user", capture_delegations=True)
     assert p._ledger is None
     _remember(p, "PR 412 merged at commit 3f2a9c1")
     p.on_memory_write("add", "memory", "The build host is kestrel-7")

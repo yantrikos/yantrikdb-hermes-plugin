@@ -454,7 +454,7 @@ def test_pack_resolves_derived_memories_to_their_turns(make_provider):
 
 @_needs_engine
 def test_pack_at_capture_user_uses_main_store_hits(make_provider):
-    p = make_provider()
+    p = make_provider(capture="user")
     assert p._ledger is None
     _ingest(p)
     out = _recall(p, query="Lisbon hotel budget", context="mixed", budget_chars=2000)
@@ -486,7 +486,7 @@ def test_session_tool_returns_the_right_stretch(make_provider):
 
 @_needs_engine
 def test_session_tool_errors_without_a_ledger(make_provider):
-    p = make_provider()
+    p = make_provider(capture="user")
     out = json.loads(p.handle_tool_call("yantrikdb_session", {"session_id": "trip"}))
     msg = json.dumps(out)
     assert "conversation ledger" in msg and "YANTRIKDB_CAPTURE=conversation" in msg

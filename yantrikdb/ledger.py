@@ -1,17 +1,17 @@
 """Conversation ledger (#161): every message, any role, one record each, in its own store.
 
-The main store keeps what the user said (``capture=user``, the default and exactly the
-behaviour before this module existed). From ``capture=conversation`` upward the plugin
+The main store keeps what the user said. At the embedded default
+``capture=conversation`` and at ``capture=full`` the plugin
 also keeps the whole conversation here, in a **separate store file** (``ledger_path``,
 default ``yantrikdb-ledger.db`` beside the main store). A separate file, not a
 namespace: the vector index and the FTS table are shared by every namespace of a store,
 so a large raw lane in the main store would change what the main lane ranks
-(yantrikos/yantrikdb#414). Deleting the file restores the previous behaviour.
+(yantrikos/yantrikdb#414).
 
 Levels:
 
     off           nothing is captured automatically
-    user          main store, user turns (today); the ledger is never opened
+    user          main store, user turns only; the ledger is never opened
     conversation  as user, plus the ledger: user and assistant messages; tool results are skipped
                   (counted) until receipts and mentions (#164) land
     full          ledger: as conversation, plus the scrubbed, clipped tool output
@@ -63,7 +63,7 @@ from .scrub import ScrubError
 logger = logging.getLogger(__name__)
 
 CAPTURE_LEVELS = ("off", "user", "conversation", "full")
-DEFAULT_CAPTURE = "user"
+DEFAULT_CAPTURE = "conversation"
 DEFAULT_CAPTURE_LIMITS: dict[str, int] = {"user": 25000, "assistant": 12000, "tool": 4000}
 DEFAULT_CAPTURE_LIMITS_TEXT = "user:25000,assistant:12000,tool:4000"
 DEFAULT_LEDGER_FILENAME = "yantrikdb-ledger.db"

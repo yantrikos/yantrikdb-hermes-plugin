@@ -125,15 +125,15 @@ def _main_user_rows(p) -> list[dict[str, Any]]:
 # --- capture=user: nothing changes --------------------------------------------------
 
 @_needs_engine
-def test_capture_user_is_the_default_and_touches_no_ledger(make_provider, provider_module, home,
+def test_capture_user_touches_no_ledger(make_provider, provider_module, home,
                                                           monkeypatch, client_module):
-    assert client_module.YantrikDBConfig().capture == "user"
+    assert client_module.YantrikDBConfig().capture == "conversation"
 
     def _refuse(*a, **k):  # any ledger activity at `user` is a failure
         raise AssertionError("ledger opened at capture=user")
 
     monkeypatch.setattr(provider_module.YantrikDBMemoryProvider, "_open_ledger", _refuse)
-    p = make_provider()
+    p = make_provider(capture="user")
     assert p._capture == "user" and p._ledger is None
     msgs = _conversation()
     _turn(p, msgs)
@@ -150,8 +150,9 @@ def test_capture_user_is_the_default_and_touches_no_ledger(make_provider, provid
 # --- capture=conversation ---------------------------------------------------------
 
 @_needs_engine
-def test_conversation_keeps_user_and_assistant_skips_tool_and_keeps_main_user_writes(make_provider, home):
-    p = make_provider(capture="conversation")
+@pytest.mark.parametrize("settings", [{}, {"capture": "conversation"}])
+def test_conversation_keeps_user_and_assistant_skips_tool_and_keeps_main_user_writes(make_provider, home, settings):
+    p = make_provider(**settings)
     assert p._capture == "conversation" and p._ledger is not None
     msgs = _conversation()
     _turn(p, msgs)
@@ -437,10 +438,32 @@ def test_delegation_writes_a_delegate_record(make_provider):
 
 # --- HTTP fallback and settings -------------------------------------------------------
 
-def test_http_mode_falls_back_to_user_with_one_warning(provider_module, monkeypatch, caplog):
+@pytest.mark.parametrize("level", ["off", "user", "conversation", "full"])
+def test_explicit_capture_config(client_module, monkeypatch, tmp_path, level):
+    monkeypatch.setenv("YANTRIKDB_MODE", "embedded")
+    monkeypatch.setenv("YANTRIKDB_CAPTURE", level)
+    config = client_module.YantrikDBConfig
+    assert config.load(tmp_path).capture == level
+    monkeypatch.setenv("YANTRIKDB_CAPTURE", "off" if level != "off" else "user")
+    (tmp_path / "yantrikdb.json").write_text('{"capture":"' + level + '"}', encoding="utf-8")
+    assert config.load(tmp_path).capture == level
+
+
+def test_json_mode_sets_implicit_capture(client_module, monkeypatch, tmp_path):
+    monkeypatch.delenv("YANTRIKDB_CAPTURE", raising=False)
+    monkeypatch.setenv("YANTRIKDB_MODE", "embedded")
+    (tmp_path / "yantrikdb.json").write_text('{"mode":"http"}', encoding="utf-8")
+    assert client_module.YantrikDBConfig.load(tmp_path).capture == "user"
+
+
+@pytest.mark.parametrize("requested", [None, "conversation"])
+def test_http_mode_user_default_and_explicit_fallback(provider_module, monkeypatch, caplog, requested):
     monkeypatch.setenv("YANTRIKDB_MODE", "http")
     monkeypatch.setenv("YANTRIKDB_TOKEN", "t")
-    monkeypatch.setenv("YANTRIKDB_CAPTURE", "conversation")
+    if requested:
+        monkeypatch.setenv("YANTRIKDB_CAPTURE", requested)
+    else:
+        monkeypatch.delenv("YANTRIKDB_CAPTURE", raising=False)
     remembered: list[tuple[str, dict]] = []
 
     class Client:
@@ -459,10 +482,10 @@ def test_http_mode_falls_back_to_user_with_one_warning(provider_module, monkeypa
     with caplog.at_level(logging.WARNING), patch.object(provider_module, "make_backend",
                                                         return_value=Client()):
         p.initialize("S1", platform="cli")
-    assert p._config.capture == "conversation"
+    assert p._config.capture == (requested or "user")
     assert p._capture == "user" and p._ledger is None
     warnings = [r for r in caplog.records if "capture=conversation needs embedded mode" in r.getMessage()]
-    assert len(warnings) == 1
+    assert len(warnings) == int(requested is not None)
     p._config.extraction_enabled = False
     p._config.conversation_buffer_enabled = False
     p.sync_turn("remember the deploy runs on fridays", "ok", session_id="S1")
