@@ -76,6 +76,10 @@ def test_second_process_view_sees_a_complete_document(provider_module, tmp_path)
                 json.loads(path.read_text())
             except FileNotFoundError:
                 pass
+            except PermissionError:
+                # Windows: opening during the writer's os.replace is a transient
+                # sharing violation, not a torn read; keep reading.
+                pass
             except json.JSONDecodeError as exc:  # pragma: no cover - the bug
                 errors.append(exc)
 
