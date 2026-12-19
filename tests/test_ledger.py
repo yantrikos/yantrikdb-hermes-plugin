@@ -599,3 +599,112 @@ def test_uidless_tool_call_only_turns_are_told_apart(make_provider):
     asst = [t for t in p._ledger.session_turns("S1") if t["metadata"]["role"] == "assistant"]
     assert len(asst) == 2
     assert "pytest -q" in asst[0]["text"] and "ruff check ." in asst[1]["text"]
+
+
+# Host-generated user-role messages must not become personal evidence (#455).
+@pytest.mark.parametrize("fields", [
+    {"display_kind": "process_complete"}, {"display_kind": "internal_notification"},
+    {"display_kind": "async_delegation_complete"}, {"display_kind": "unknown"},
+    {"platform_message_id": '["heartbeat","job","1"]'},
+    {"platform_message_id": '["completion","job","2"]'},
+    {"platform_message_id": '["async_delegation","job","3"]'},
+    {"platform_message_id": "plugin:heartbeat:wake"}, {"message_id": "task:123"},
+    {"turn_provenance": {"turn_origin": "compression_summary"}},
+    {"turn_origin": "plugin_injection"}, {"internal": True}, {"a2a_peer": "helper"},
+    {"author_is_bot": True}, {"turn_author": {"is_bot": "true"}},
+])
+def test_host_metadata_without_marker(provider_module, fields):
+    classify = _sub(provider_module, "host_turns").host_user
+    assert classify({"role": "user", "content": "ordinary text", **fields})
+    assert not classify({"role": "assistant", "content": "ordinary text", **fields})
+
+
+@pytest.mark.parametrize("prefix", [
+    "[IMPORTANT: Background process job42 completed]", "[compression-summary, 12 turns]",
+    "[ASYNC DELEGATION complete]", "[A2A inbound from peer]", "HeartBeat wake", "⟦pulse⟧",
+])
+def test_host_markers_only_at_start_without_origin(provider_module, prefix):
+    classify = _sub(provider_module, "host_turns").host_user
+    msg = {"role": "user", "content": [{"text": "  " + prefix + " details"}]}
+    assert classify(msg)
+    assert not classify({**msg, "content": "I saw " + prefix})
+    assert not classify({**msg, "turn_origin": "user_statement"})
+    assert not classify({**msg, "display_kind": "steer"})
+    assert not classify({**msg, "turn_author": {"is_bot": False, "id": "person"}})
+
+
+@_needs_engine
+@pytest.mark.parametrize("capture", ["user", "conversation", "full"])
+def test_host_does_not_sync_extract_buffer_or_confirm(make_provider, capture):
+    p = make_provider(capture=capture, extraction_enabled=True, conversation_buffer_enabled=True)
+    with (patch.object(p._client, "remember", wraps=p._client.remember) as remember,
+          patch.object(p, "_extract_and_record") as extract,
+          patch.object(p, "_record_conversation_turns") as buffer):
+        p._prior_assistant_by_session["S1"] = "Not confirmed"
+        _turn(p, [{"role": "user", "message_uid": "bot", "content": "yes", "internal": True}])
+        p.sync_turn("[A2A inbound from peer] https://example.org", "")
+        _join(p)
+        assert not remember.called and not extract.called and not buffer.called
+        p.sync_turn("please merge PR 412", "OK")
+        _join(p)
+        assert extract.call_count == buffer.call_count == 1
+        assert len(_main_user_rows(p)) == 1
+
+
+@_needs_engine
+def test_host_mixed_slices_reconcile_without_borrowing_source(make_provider):
+    p = make_provider(capture="conversation", compression_gist=True)
+    human = {"role": "user", "message_uid": "u1", "turn_origin": "user_statement",
+             "content": "[compression-summary, 8 turns] please merge PR 412"}
+    host = {"role": "user", "message_uid": "h1", "content": "Machine-only detail",
+            "display_kind": "internal_notification"}
+    reply = {"role": "assistant", "content": "Answer", "message_uid": "a"}
+    _turn(p, [human, host, reply])
+    assert p._ledger.last_key("S1", [human, host, reply], "user") is None
+    assert not _main_user_rows(p)
+    tail = [{"role": "assistant", "content": "tail"}] * 5
+    late = dict(host, message_uid="h2")
+    msgs = [host, human, reply, *tail, late]
+    with (patch.object(p._client, "remember", wraps=p._client.remember) as remember,
+          patch.object(p._client, "recall", wraps=p._client.recall) as recall):
+        p.on_pre_compress(msgs)
+        _join(p)
+        assert remember.called and recall.called
+        assert "Machine-only" not in str(remember.call_args_list) + str(recall.call_args_list)
+        assert "merge PR 412" in str(remember.call_args_list)
+    p.on_session_end([*msgs, dict(host, message_uid="h3")])
+    users = [t["text"] for t in p._ledger.session_turns("S1") if t["source"] == "user"]
+    assert users == [human["content"]]
+
+
+@_needs_engine
+def test_sync_author_only_applies_to_current_event(make_provider):
+    p = make_provider(capture="conversation")
+    human = {"role": "user", "content": "human", "message_uid": "first"}
+    bot = {"role": "user", "content": "machine", "message_uid": "second"}
+    p.sync_turn("machine", "", messages=[human, bot], turn_author={"is_bot": True})
+    _join(p)
+    assert "turn_author" not in bot
+    p.on_session_end([human, bot])
+    assert [t["text"] for t in p._ledger.session_turns("S1")] == ["human"]
+    assert not _main_user_rows(p)
+
+
+@_needs_engine
+@pytest.mark.parametrize("host_first", [True, False])
+def test_opening_prompt_keeps_its_own_origin_when_another_user_row_follows(make_provider, host_first):
+    p = make_provider(capture="conversation")
+    opening = {"role": "user", "content": "please merge PR 412", "message_uid": "open",
+               "display_kind": "process_complete" if host_first else "steer"}
+    later = {"role": "user", "content": "later", "message_uid": "after",
+             "display_kind": "steer" if host_first else "process_complete"}
+    p.sync_turn(opening["content"], "", messages=[opening, later])
+    _join(p)
+    turn, = p._ledger.session_turns("S1")
+    assert turn["text"] == (later if host_first else opening)["content"]
+    if host_first:
+        assert not _main_user_rows(p)
+    else:
+        row, = _main_user_rows(p)
+        assert row["metadata"]["message_uid"] == "open"
+        assert row["metadata"]["src"]["rid"] == turn["rid"]
