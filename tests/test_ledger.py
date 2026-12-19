@@ -585,7 +585,11 @@ def test_uidless_tool_call_only_turns_are_told_apart(make_provider):
     {"platform_message_id": '["heartbeat","job","1"]'},
     {"platform_message_id": '["completion","job","2"]'},
     {"platform_message_id": '["async_delegation","job","3"]'},
-    {"platform_message_id": "plugin:heartbeat:wake"}, {"message_id": "task:123"},
+    {"platform_message_id": '["plugin","heartbeat","session","0123456789abcdef0123456789abcdef"]'},
+    {"platform_message_id": '["hook_wake","job","event"]'},
+    {"platform_message_id": '["loop-tick","route","run"]'},
+    {"platform_message_id": "task-0123456789abcdef"},
+    {"message_id": "task-fedcba9876543210"},
     {"turn_provenance": {"turn_origin": "compression_summary"}},
     {"turn_origin": "plugin_injection"}, {"internal": True}, {"a2a_peer": "helper"},
     {"author_is_bot": True}, {"turn_author": {"is_bot": "true"}},
@@ -594,6 +598,19 @@ def test_host_metadata_without_marker(provider_module, fields):
     classify = _sub(provider_module, "host_turns").host_user
     assert classify({"role": "user", "content": "ordinary text", **fields})
     assert not classify({"role": "assistant", "content": "ordinary text", **fields})
+    assert not classify({"role": "user", "content": "human", **fields, "turn_origin": "user_statement"})
+
+
+@pytest.mark.parametrize("message_id", [
+    "task-123", "task-0123456789abcdef0", "task-0123456789abcdeg", "channel:task-0123456789abcdef",
+    "task:123", "plugin:thread", "completion:42", "heartbeat:chat", "async_delegation:reply",
+    '["plugin","heartbeat","session"]', '["heartbeat","job","event","extra"]',
+    '["plugin","heartbeat","session","other"]', '["completion",{},1]', '["unknown","a","b"]',
+    '["plugin",', '["process_complete","thread",1]',
+])
+def test_unrelated_platform_ids_are_not_origin_evidence(provider_module, message_id):
+    classify = _sub(provider_module, "host_turns").host_user
+    assert not classify({"role": "user", "content": "human", "platform_message_id": message_id})
 
 
 @pytest.mark.parametrize("prefix", [
