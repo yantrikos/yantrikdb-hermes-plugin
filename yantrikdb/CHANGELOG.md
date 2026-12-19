@@ -14,7 +14,7 @@ HTTP mode is unchanged and still defaults to `user`.
 
 The main store still receives user turns. A separate local ledger now
 also keeps user messages and assistant replies. Tool output still requires
-`full`. The [0.35 scrubber](scrub.py) runs [before each ledger write](ledger.py#L531-L551).
+`full`. The [0.35 scrubber](scrub.py) runs [before each ledger write](ledger.py#L521-L551).
 It can miss sensitive text, so protect the file and its backups. Opting out
 leaves any existing ledger on disk.
 
