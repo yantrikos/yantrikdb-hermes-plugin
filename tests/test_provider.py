@@ -274,6 +274,7 @@ EXPECTED_TOOL_NAMES = {
     "yantrikdb_hygiene",
     "yantrikdb_knowledge_gaps",
     "yantrikdb_recent_turns",
+    "yantrikdb_session",
     "yantrikdb_tasks",
     "yantrikdb_packs",
     "yantrikdb_fleet",
@@ -288,6 +289,9 @@ class TestToolSchemas:
         monkeypatch.setenv("YANTRIKDB_SKILLS_ENABLED", "true")
         monkeypatch.setenv("YANTRIKDB_PACKS_ENABLED", "true")
         monkeypatch.setenv("YANTRIKDB_FLEET_VIEW", "true")
+        # The session reader follows `capture`, and the ledger is embedded-only.
+        monkeypatch.setenv("YANTRIKDB_CAPTURE", "conversation")
+        monkeypatch.setenv("YANTRIKDB_MODE", "embedded")
         provider._config = None  # force re-read from env
         names = {s["name"] for s in provider.get_tool_schemas()}
         assert names == EXPECTED_TOOL_NAMES
@@ -317,6 +321,7 @@ class TestToolSchemas:
         assert names == EXPECTED_TOOL_NAMES - {
             "yantrikdb_skill_search", "yantrikdb_skill_define",
             "yantrikdb_skill_outcome", "yantrikdb_packs", "yantrikdb_fleet",
+            "yantrikdb_session",  # follows `capture` (needs a ledger)
         }
         # Set equality above is the real guard: it forbids both a missing and
         # an unexpected tool. A hardcoded count on top of it only adds a
@@ -1040,24 +1045,33 @@ class TestSessionSwitch:
         assert provider._session_id == "sess-2"
 
     def test_reset_clears_prefetch_cache(self, provider):
+        # The cache is a single pending request record now; a reset must drop it.
         with provider._prefetch_lock:
-            provider._prefetch_results["sess-1"] = "old recall"
+            provider._prefetch_pending = {"request": 1, "session": "sess-1",
+                                          "block": "old recall", "skills": []}
         provider.on_session_switch("sess-2", reset=True)
-        assert provider._prefetch_results == {}
+        assert provider._prefetch_pending is None
 
 
 class TestPrefetch:
     def test_prefetch_is_scoped_by_session_id(self, provider, mock_client):
-        mock_client.recall.return_value = {
-            "results": [{"text": "alpha memory", "score": 0.9}],
+        # #163: the memory block is recalled for the asking turn's own query, so a
+        # request queued for sess-a can no longer hand sess-b a block. What stays
+        # session-scoped is the queued request's window: sess-b must not close it.
+        mock_client.recall.side_effect = lambda query, **kw: {
+            "results": [{"text": f"{query} memory", "score": 0.9}],
         }
 
         provider.queue_prefetch("alpha", session_id="sess-a")
         _wait_for_thread(provider._prefetch_thread)
+        window = provider._prefetch_closed_request
 
-        assert provider.prefetch("alpha", session_id="sess-b") == ""
+        block_b = provider.prefetch("beta", session_id="sess-b")
+        assert "beta memory" in block_b and "alpha memory" not in block_b
+        assert provider._prefetch_closed_request == window
         block = provider.prefetch("alpha", session_id="sess-a")
         assert "alpha memory" in block
+        assert provider._prefetch_closed_request == provider._prefetch_generation
 
 
 class TestOnSessionEnd:
@@ -1859,7 +1873,8 @@ class TestRecallScoreBreakdown:
     / recency / importance / graph_proximity / valence_multiplier components
     AND a `contributions` sub-dict that sums to the final `score`. v0.4.17
     plumbs this through unchanged so the agent can see why a result ranked
-    where it did. Pre-v0.4.17 the plugin silently dropped it.
+    where it did. Pre-v0.4.17 the plugin silently dropped it. Since 0.37.0 it
+    is returned only with `explain: true` (about 336 characters a hit).
     """
 
     def test_scores_passthrough(self, provider, mock_client):
@@ -1885,7 +1900,7 @@ class TestRecallScoreBreakdown:
                 "why_retrieved": ["high similarity"],
             }],
         }
-        out = provider.handle_tool_call("yantrikdb_recall", {"query": "x"})
+        out = provider.handle_tool_call("yantrikdb_recall", {"query": "x", "explain": True})
         result = json.loads(out)["results"][0]
         assert "scores" in result, "scores must survive plugin compaction"
         assert result["scores"]["similarity"] == 0.78
@@ -1899,10 +1914,30 @@ class TestRecallScoreBreakdown:
         mock_client.recall.return_value = {
             "results": [{"rid": "r1", "text": "fact", "score": 0.9}],
         }
-        out = provider.handle_tool_call("yantrikdb_recall", {"query": "x"})
+        out = provider.handle_tool_call("yantrikdb_recall", {"query": "x", "explain": True})
         result = json.loads(out)["results"][0]
         assert "scores" in result
         assert result["scores"] is None
+
+    @pytest.mark.parametrize("explain", [None, False, "false", "no", 0, ""])
+    def test_scores_left_out_by_default(self, provider, mock_client, explain):
+        mock_client.recall.return_value = {
+            "results": [{"rid": "r1", "text": "fact", "score": 0.9,
+                         "scores": {"similarity": 0.78}}],
+        }
+        args = {"query": "x"} if explain is None else {"query": "x", "explain": explain}
+        result = json.loads(provider.handle_tool_call("yantrikdb_recall", args))["results"][0]
+        assert "scores" not in result
+        assert result["score"] == 0.9            # the final score stays
+
+    @pytest.mark.parametrize("explain", [True, "true", "True", 1, "yes"])
+    def test_explain_spellings(self, provider, mock_client, explain):
+        mock_client.recall.return_value = {
+            "results": [{"rid": "r1", "text": "fact", "score": 0.9,
+                         "scores": {"similarity": 0.78}}],
+        }
+        out = provider.handle_tool_call("yantrikdb_recall", {"query": "x", "explain": explain})
+        assert json.loads(out)["results"][0]["scores"] == {"similarity": 0.78}
 
 
 # ---------------------------------------------------------------------------
@@ -2604,6 +2639,7 @@ class TestWaveDTimeAwareRecall:
 
     def test_since_yesterday_filters_older(self, provider, mock_client):
         import time
+        mock_client.supports_time_window = False
         now = time.time()
         mock_client.recall.return_value = {
             "results": [
@@ -2621,6 +2657,7 @@ class TestWaveDTimeAwareRecall:
         assert "r-old" not in rids
 
     def test_until_iso_filters_newer(self, provider, mock_client):
+        mock_client.supports_time_window = False
         mock_client.recall.return_value = {
             "results": [
                 {"rid": "r-old", "text": "ancient", "score": 0.9,
@@ -2638,6 +2675,7 @@ class TestWaveDTimeAwareRecall:
 
     def test_duration_shorthand_7d(self, provider, mock_client):
         import time
+        mock_client.supports_time_window = False
         now = time.time()
         mock_client.recall.return_value = {
             "results": [
@@ -3303,3 +3341,55 @@ class TestEngineWithoutGetMemory:
         assert p._failure_count == 0
         assert not p._breaker_open()
         p.shutdown()
+
+
+class TestAutomaticWritesCarryProvenance:
+    """Every automatic write declares an engine source; none lands as 'user'."""
+
+    def test_pre_compress_gist_is_system_inference(self, provider, mock_client):
+        messages = [
+            {"role": "user", "content": "investigate the deploy outage"},
+            {"role": "assistant", "content": "started kubectl logs..."},
+            {"role": "user", "content": "and the ingress?"},
+            {"role": "assistant", "content": "nginx returned 502, looking"},
+            {"role": "user", "content": "what's the fix?"},
+            {"role": "assistant", "content": "rolled back the upstream config"},
+        ] + [{"role": "user", "content": f"tail{i}"} for i in range(6)]
+        provider.on_pre_compress(messages)
+        gists = [
+            c for c in mock_client.remember.call_args_list
+            if (c.kwargs.get("metadata") or {}).get("pre_compression") is True
+        ]
+        assert len(gists) == 1
+        kw = gists[0].kwargs
+        assert kw["source"] == "system"
+        assert kw["author"] == "system"
+        assert kw["mechanism"] == "compression_summary"
+        assert kw["basis"] == "inference"
+
+    def test_memory_md_mirror_is_system_assistant(self, provider, mock_client):
+        provider.on_memory_write("add", "memory", "The build host is kestrel-7")
+        for _ in range(20):
+            if mock_client.remember.called:
+                break
+            time.sleep(0.05)
+        kw = mock_client.remember.call_args.kwargs
+        assert kw["source"] == "system"
+        assert kw["author"] == "assistant"
+        assert kw["mechanism"] == "hermes_memory_md"
+        assert kw["basis"] == "asserted"
+
+    def test_shared_brain_mirror_is_system_assistant(self, provider, mock_client):
+        provider._config.shared_brain_namespace = "yantrikdb:shared:household"
+        provider._config.agent_name = "coding-agent"
+        provider.handle_tool_call(
+            "yantrikdb_remember", {"text": "Pranab prefers tabs"},
+        )
+        shared_call = next(
+            c for c in mock_client.remember.call_args_list
+            if c.kwargs["namespace"] == "yantrikdb:shared:household"
+        )
+        kw = shared_call.kwargs
+        assert kw["source"] == "system"
+        assert kw["author"] == "assistant"
+        assert kw["basis"] == "asserted"

@@ -82,7 +82,7 @@ def _drive(p, first_turn: int, last_turn: int, runs: list[str]):
 
 
 def _record_runs(p, runs: list[str]) -> None:
-    def fake_run(reason: str) -> bool:
+    def fake_run(reason: str, **kwargs) -> bool:
         runs.append(reason)
         return True
 
