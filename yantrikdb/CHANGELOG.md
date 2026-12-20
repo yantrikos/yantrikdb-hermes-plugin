@@ -5,6 +5,41 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semanti
 
 ## [Unreleased]
 
+## [0.38.0] — 2026-12-19 — embedded mode keeps the conversation by default; host notices stay out of personal memory
+
+### Upgrade note for embedded users (#188)
+
+Embedded mode now defaults to `capture=conversation`. To keep user-only
+capture, set `YANTRIKDB_CAPTURE=user` before starting Hermes, or set
+`"capture": "user"` in `yantrikdb.json`. Explicit settings are preserved.
+HTTP mode is unchanged and still defaults to `user`.
+
+The main store still receives user turns. A separate local ledger now
+also keeps user messages and assistant replies. Tool output still requires
+`full`. The [0.35 scrubber](scrub.py) runs [before each ledger write](ledger.py#L521-L551).
+It can miss sensitive text, so protect the file and its backups. Opting out
+leaves any existing ledger on disk.
+
+In a public replay against 0.37.0, the store used about 3.4× as much disk
+per LongMemEval conversation history and 1.95× on the shared identifier
+store. Actual growth depends on reply lengths and usage.
+
+- On LongMemEval 100, automatic recall plus the tool found at least one
+  supporting turn on 95 questions, up from 86, and all supporting turns
+  on 92, up from 83. All supporting sessions were found on 93 in both
+  versions. Assistant turn coverage rose from 2/12 to 11/12.
+- In the first 8,000 characters of the tool response, expected tokens
+  rose from 51/80 to 73/80 across the identifier set, including 22/48
+  to 42/48 on identifiers alone. [PR #189](https://github.com/yantrikos/yantrikdb-hermes-plugin/pull/189)
+  includes latency, disk usage and paired comparisons.
+
+### Host-generated turns (#190)
+
+The plugin skips host notices and leaves both the notice and the assistant's
+reply out of the recent-turn buffer. A later “yes” cannot confirm that reply
+for fact extraction. With `capture=conversation` or `full`, the ledger still
+keeps the reply as assistant output, including replies to delegation results.
+
 ## [0.37.0] — 2026-12-16 — the recall tool finds identifiers: ledger quotes, commit SHAs kept, leaner hits
 
 ### Why
