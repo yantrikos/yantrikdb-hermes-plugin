@@ -280,9 +280,9 @@ class YantrikDBConfig:
     # capture (#161): how much of each conversation is kept automatically.
     #
     #   "off"          — nothing is captured from turns.
-    #   "user" (default) — the user turn goes to the main store, exactly as
+    #   "user" — the user turn goes to the main store, exactly as
     #       before the ledger existed. The ledger is never opened.
-    #   "conversation" — every user and assistant message also goes to the
+    #   "conversation" (embedded default) — every user and assistant message also goes to the
     #       LEDGER, a separate store file (``ledger_path``); the main store
     #       still gets the user turn, as at "user" (0.35.1). Tool results are
     #       skipped (counted).
@@ -291,7 +291,7 @@ class YantrikDBConfig:
     #
     # Embedded mode only for now: in HTTP mode anything above "user" logs one
     # warning and behaves as "user". An unknown value reads as "user".
-    capture: str = "user"
+    capture: str = "conversation"
     # Per-role character limits for ledger records. Over the limit a record
     # keeps its head (60%) and tail (40%) around a marker with the original
     # length. Scrubbing runs on the whole text before the clip.
@@ -624,8 +624,9 @@ class YantrikDBConfig:
 
     @classmethod
     def from_env(cls) -> YantrikDBConfig:
+        mode = _profile_env("YANTRIKDB_MODE", "embedded").strip().lower()
         return cls(
-            mode=_profile_env("YANTRIKDB_MODE", "embedded").strip().lower(),
+            mode=mode,
             url=_profile_env("YANTRIKDB_URL", DEFAULT_URL).rstrip("/"),
             token=_profile_env("YANTRIKDB_TOKEN", ""),
             db_path=_profile_env("YANTRIKDB_DB_PATH", ""),
@@ -648,7 +649,7 @@ class YantrikDBConfig:
                 _profile_env("YANTRIKDB_COMPRESSION_GIST"), default=True,
             ),
             scrub_hex_mode=_parse_hex_mode(_profile_env("YANTRIKDB_SCRUB_HEX_MODE", "cue")),
-            capture=_parse_capture(_profile_env("YANTRIKDB_CAPTURE", "user")),
+            capture=_capture_for_mode(mode),
             capture_limits=_profile_env(
                 "YANTRIKDB_CAPTURE_LIMITS", "user:25000,assistant:12000,tool:4000",
             ),
@@ -916,7 +917,16 @@ class YantrikDBConfig:
                     setattr(cfg, key, _parse_float(val, current))
                 else:
                     setattr(cfg, key, val)
+        # A JSON mode override changes the implicit default only. A profile's
+        # explicit capture preference still wins over that default.
+        if overrides.get("mode") and overrides.get("capture") in (None, ""):
+            cfg.capture = _capture_for_mode(cfg.mode)
         return cfg
+
+
+def _capture_for_mode(mode: str) -> str:
+    default = "conversation" if mode == "embedded" else "user"
+    return _parse_capture(_profile_env("YANTRIKDB_CAPTURE", default))
 
 
 _SCRUB_HEX_MODES = ("cue", "strict")
@@ -940,7 +950,7 @@ def _parse_hex_mode(raw: Any) -> str:
 
 
 def _parse_capture(raw: Any) -> str:
-    """off | user | conversation | full; empty or unknown reads as ``user`` (today's behaviour)."""
+    """off | user | conversation | full; empty or unknown still falls back to ``user``."""
     s = str(raw if raw is not None else "").strip().lower()
     if not s:
         return "user"
