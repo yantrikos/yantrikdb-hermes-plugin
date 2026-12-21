@@ -2095,6 +2095,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # The state is one of idle | skipped | running | completed | failed;
         # `_maintenance_skip_reason` names the gate that returned early.
         self._maintenance_state: str = "idle"
+        # #111: one authoritative "last actual maintenance pass failed" flag.
+        # Set by every entry point that ends a pass, cleared only by a completed
+        # pass; a skip leaves it untouched. `_maintenance_state` alone cannot
+        # carry this because a cadence skip overwrites it, and
+        # `_maintenance_failures` is not incremented by every entry point.
+        self._last_maintenance_failed: bool = False
         self._maintenance_skip_reason: str = ""
         self._maintenance_skip_logged: set[str] = set()
         # issue #87 — the FIRST maintenance failure is reported at WARNING,
@@ -3434,6 +3440,25 @@ class YantrikDBMemoryProvider(MemoryProvider):
             + self._format_conversation_block()
             + self._format_pack_block()
             + self._format_agenda_block()
+            + self._format_maintenance_failure_block()
+        )
+
+    def _format_maintenance_failure_block(self) -> str:
+        """One line when the last actual maintenance pass failed (#111).
+
+        Built on the single `_last_maintenance_failed` flag, which every
+        maintenance entry point sets on a failed pass and clears on a completed
+        pass; a skipped cadence does not erase it. `_maintenance_failures` only
+        supplies the consecutive count. Nothing is shown after a clean pass.
+        """
+        if not self._last_maintenance_failed:
+            return ""
+        n = self._maintenance_failures
+        count = f" ({n} consecutive failure{'s' if n != 1 else ''})" if n > 0 else ""
+        return (
+            "\n\n**YantrikDB maintenance:** the last maintenance pass failed"
+            f"{count}; consolidation and conflict scans may be incomplete — "
+            "do not treat an empty conflict list as a clean result."
         )
 
     def _publish_prefetch(
@@ -5218,9 +5243,11 @@ class YantrikDBMemoryProvider(MemoryProvider):
             )
         except BaseException:
             self._maintenance_state = "failed"
+            self._last_maintenance_failed = True
             raise
         else:
             self._maintenance_state = "completed"
+            self._last_maintenance_failed = False
         finally:
             self._maintenance_lock.release()
         self._record_success()
@@ -5590,8 +5617,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         result["consolidated"] = think.get("consolidation_count", 0)
                         result["conflicts_found"] = think.get("conflicts_found", 0)
                         self._maintenance_state = "completed"
+                        self._last_maintenance_failed = False
                     except YantrikDBError as e:
                         self._maintenance_state = "failed"
+                        self._last_maintenance_failed = True
                         result["consolidated"] = 0
                         result["consolidate_error"] = str(e)
                     except Exception as e:
@@ -5600,12 +5629,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
                         # AttributeError from a non-dict return used to leave it at
                         # "running" forever on this entry point.
                         self._maintenance_state = "failed"
+                        self._last_maintenance_failed = True
                         result["consolidated"] = 0
                         result["consolidate_error"] = f"{type(e).__name__}: {e}"
                         logger.exception("YantrikDB consolidate failed")
                     finally:
                         if self._maintenance_state == "running":
                             self._maintenance_state = "failed"
+                            self._last_maintenance_failed = True
                         self._maintenance_lock.release()
             forget_rids = _coerce_str_list(args.get("forget_rids"))
             if forget_rids:
@@ -6948,6 +6979,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
             if result == "skipped":
                 self._maintenance_skip_reason = skip_reason
             self._maintenance_state = result
+            if result == "completed":
+                self._last_maintenance_failed = False
+            elif result == "failed":
+                self._last_maintenance_failed = True
             if outcome is not None:
                 outcome.append(result)
 
@@ -7407,12 +7442,14 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 result = outcome[-1] if outcome else ("completed" if ok else "failed")
                 if result == "completed":
                     self._maintenance_state = "completed"
+                    self._last_maintenance_failed = False
                 elif result == "skipped":
                     # Another pass held the lock; that is serialization working,
                     # not a failure. Do not turn it into a warning.
                     pass
                 else:
                     self._maintenance_state = "failed"
+                    self._last_maintenance_failed = True
                     # The slot was claimed before the pass started, so a failed
                     # pass would otherwise look like a completed one to the next
                     # turn. Give it back, but only if no new session started
