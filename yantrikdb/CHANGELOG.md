@@ -3,7 +3,21 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
-## [Unreleased]
+## [0.39.0] — 2026-12-25 — similar memories are no longer merged automatically; engine 0.31
+
+### Upgrade notes
+
+- **Similar memories are no longer merged automatically.** The session-end
+  and periodic passes still look for contradictions, but they leave memories
+  as they are. A merge joined several texts into one memory and took the
+  originals out of recall. Set `YANTRIKDB_AUTO_CONSOLIDATE=true` to get it
+  back. The agent can still merge with `yantrikdb_think(consolidate=true)`
+  or `yantrikdb_hygiene(action="apply", consolidate=true)`. Memories merged
+  earlier stay merged.
+- **Admits engine 0.31.x**, where forgetting erases the content for good.
+  Its first start with your store permanently erases every memory forgotten
+  before, so back the store up first. Do not go back to an older engine
+  afterwards: what that one forgets keeps its text.
 
 ## [0.38.0] — 2026-12-19 — embedded mode keeps the conversation by default; host notices stay out of personal memory
 
