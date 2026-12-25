@@ -440,6 +440,22 @@ Failure responses additionally carry `error` (legacy key) and `reason` (alias). 
 
 Why this matters: tool failures used to be communicated as `{"error": "..."}` only. When the agent's narrative LLM was later asked to summarize the session, it could confabulate plausible completion because the failure wasn't loudly present in machine-readable form. The new `status: "failed"` + `ok: false` are intentionally redundant — the word "failed" lands during narrative summarization, the boolean lands for programmatic consumers. Pattern documented by yantrikdb-agi after a real incident where the agent described a `telegram_send` that never happened.
 
+### Store integrity at open, and what `health()` reports
+
+The embedded backend runs `PRAGMA quick_check` once per process per store, in a short-lived subprocess that opens the file read-only, before any engine is constructed. Later clients for the same store reuse the cached verdict, so only the first open in a process pays for the scan.
+
+There are three outcomes, and they behave differently on purpose:
+
+| `store_quickcheck_status` | `store_quickcheck_ok` | What happens |
+|---|---|---|
+| `ok` | `true` | The check ran and passed. A store that does not exist yet also reports `ok`, since there was nothing to check and the engine creates it fresh. |
+| `unchecked` | `false` | The probe could not produce a verdict: it timed out, the subprocess would not start, `sys.executable` is not a Python interpreter, or SQLite could not open the file. That says nothing about the store, so the open proceeds, writes stay allowed, and the log carries an ERROR saying integrity was not checked. |
+| `damaged` | never reported | The check ran and found damage. The open is refused with `YantrikDBStoreIntegrityError`, so no client exists to call `health()` on. The provider surfaces the reason as its init error, and the system prompt block renders memory as NOT AVAILABLE. |
+
+Refusing the open costs you reads as well as writes, and that is deliberate rather than lazy. Engine open runs migrations and can finish with `VACUUM` plus `wal_checkpoint(TRUNCATE)`, which is a full-file rewrite of exactly the store you are worried about, and recall reinforces every hit it returns. There is no honest read-only mode to offer here, so the plugin leaves the file alone and says why. Nothing attempts an automatic restore, since an outside rewrite landing on a held store is the shape that caused the corruption this guard was built to catch. Repair or restore the store yourself, then restart the process, because the verdict is cached for the process lifetime.
+
+`health()` carries both fields beside `status`, `engine` and `embedder_attached`. Read `store_quickcheck_status` if you are alerting on it: `store_quickcheck_ok: false` on a live client always means unchecked, never damaged, and those two want very different responses.
+
 ### Trigger lifecycle (v0.4.13+)
 
 `yantrikdb_think` flags redundancies, conflicts, and surprise cross-domain connections as **triggers** — substrate signals the agent can inspect and close out:

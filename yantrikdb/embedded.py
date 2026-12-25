@@ -28,7 +28,7 @@ import re
 import sys
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from . import (
     embedders as _embedders_mod,  # noqa: F401 — register submodule for test patching; heavy deps inside the loader classes remain lazy
@@ -410,6 +410,186 @@ def reset_engine_cache() -> None:
     """Drop all cached engines (tests; not part of the provider surface)."""
     with _ENGINE_CACHE_LOCK:
         _ENGINE_CACHE.clear()
+        _QUICKCHECK_VERDICTS.clear()
+
+
+# ---------------------------------------------------------------------------
+# quick_check at open
+#
+# A store can be damaged outside the engine's control. The shape that
+# produced this guard: an outside VACUUM rebuilt a live store under its
+# engine holders, a stale holder committed the pre-VACUUM page 1 into the
+# rebuilt file, and the damage surfaced only when a fresh reader walked
+# into it, while other holders kept writing into the broken file. The
+# embedded path ran no integrity check at open, so a damaged store was
+# trusted silently.
+#
+# __init__ runs PRAGMA quick_check once per process per store, before the
+# engine cache is consulted and before any engine is constructed. The
+# check runs in a short-lived subprocess with a read-only URI open, never
+# an in-process stdlib connection (a second SQLite library inside the
+# engine's process is a taint, and its close can unlink the store's
+# -wal/-shm files). The verdict is cached per store path for the process
+# lifetime, so later clients for the same store pay a dict lookup.
+#
+# The verdict has three states, because a failed probe and a failed
+# quick_check are different facts:
+#
+#   ok         quick_check ran and every row read "ok". A store that
+#              does not exist yet also lands here: there is nothing to
+#              check, and the engine creates it fresh.
+#   damaged    quick_check ran and reported damage, either as a non-"ok"
+#              row or by raising sqlite3.DatabaseError ("database disk
+#              image is malformed", "file is not a database"). Real
+#              corruption usually takes the second shape, which is why
+#              the probe classifies it inside the subprocess instead of
+#              letting it look like a subprocess failure.
+#   unchecked  the probe could not produce a verdict at all: it timed
+#              out, the subprocess would not start, sys.executable is not
+#              a Python interpreter, SQLite could not open the file
+#              (OperationalError, for example permissions or a lock), or
+#              the output did not parse.
+#
+# A damaged verdict refuses the open outright, and that refusal is the
+# whole guard. Engine open is not a read: it runs the schema migration
+# chain plus migrate_oplog_payload_encryption() and
+# migrate_plaintext_memory_rows(), and when those find rows to fix they
+# rewrite them and then run VACUUM and wal_checkpoint(TRUNCATE). Recall
+# is not a read either, since the engine reinforces every hit unless
+# skip_reinforce is set, and recall_as_of takes no switch to ask it not
+# to. Because no client instance survives a damaged store, neither path needs a
+# per-method guard, and a mutating method added later cannot forget one.
+# The cost is real and worth naming: reads through this plugin are
+# unavailable too, until a human repairs or restores the store.
+#
+# An unchecked verdict does the opposite. It logs loudly that integrity
+# was not checked, then the open proceeds and writes stay allowed. A
+# broken interpreter or a slow disk must not make the agent read-only,
+# let alone dead, for the life of the process on a store that may be
+# perfectly healthy.
+#
+# There is NO automatic restore in either case. An outside rewrite
+# landing on a held store is exactly the shape that caused the
+# corruption this guard exists to catch.
+# ---------------------------------------------------------------------------
+
+_QuickCheckStatus = Literal["ok", "damaged", "unchecked"]
+
+_QUICKCHECK_VERDICTS: dict[str, tuple[_QuickCheckStatus, str]] = {}
+_QUICKCHECK_TIMEOUT_S = 180
+
+
+class YantrikDBStoreIntegrityError(YantrikDBServerError):
+    """The store failed PRAGMA quick_check at open, so the open is refused."""
+
+
+def _run_quickcheck_subprocess(db_path: str) -> tuple[_QuickCheckStatus, str]:
+    """PRAGMA quick_check against db_path in a short-lived subprocess.
+
+    Returns the tri-state verdict plus a short human-readable detail. Only
+    evidence from SQLite itself can produce "damaged"; everything that
+    stopped the probe from asking SQLite is "unchecked".
+    """
+    import subprocess
+
+    # mmap is what makes this affordable at open. Without it SQLite
+    # walks the btrees a 4 KiB read at a time through a 2 MB page cache,
+    # and a cold 100 MB store took 12 to 51 s on a shared virtual disk
+    # whose sequential read speed was 200 MB/s; a cold 1 GB store did
+    # not finish inside the timeout at all. With the file mapped the
+    # same stores came back cold in 1.4 s and 24 s, and warm in 0.35 s
+    # and 2.8 s (medians; the disk was shared and busy). The
+    # subprocess is also the right place for the risk mmap carries: if
+    # another process truncates the store mid-check, the fault kills
+    # the probe, which the parent reads as unchecked, and the engine's
+    # own process is nowhere near it.
+    #
+    # The subprocess classifies SQLite's answer before it prints, because
+    # the parent cannot tell the two failures apart from an exit code.
+    # DatabaseError means SQLite read the file and found it malformed.
+    # OperationalError (a DatabaseError subclass, so it is caught first)
+    # means SQLite could not read it at all.
+    prog = (
+        "import sqlite3, sys\n"
+        "from pathlib import Path\n"
+        "uri = Path(sys.argv[1]).resolve().as_uri() + '?mode=ro'\n"
+        "try:\n"
+        "    conn = sqlite3.connect(uri, uri=True, timeout=30)\n"
+        "    conn.execute('PRAGMA mmap_size=1073741824')\n"
+        "    try:\n"
+        "        rows = [r[0] for r in conn.execute('PRAGMA quick_check')]\n"
+        "    finally:\n"
+        "        conn.close()\n"
+        "except sqlite3.OperationalError as e:\n"
+        "    print('UNCHECKED sqlite could not open the store: ' + str(e))\n"
+        "except sqlite3.DatabaseError as e:\n"
+        "    print('BAD ' + str(e))\n"
+        "else:\n"
+        "    if rows and all(r == 'ok' for r in rows):\n"
+        "        print('OK')\n"
+        "    elif rows:\n"
+        "        print('BAD ' + '; '.join(str(r) for r in rows[:5]))\n"
+        "    else:\n"
+        "        print('UNCHECKED quick_check returned no rows')\n"
+    )
+    if not sys.executable:
+        return "unchecked", "sys.executable is empty, so the probe has no interpreter"
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", prog, db_path],
+            capture_output=True, text=True, timeout=_QUICKCHECK_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        return "unchecked", f"the probe timed out after {_QUICKCHECK_TIMEOUT_S} s"
+    except Exception as e:
+        return "unchecked", f"the probe subprocess would not start: {e}"
+    out = (proc.stdout or "").strip()
+    if proc.returncode == 0 and out == "OK":
+        return "ok", ""
+    if proc.returncode == 0 and out.startswith("BAD "):
+        return "damaged", out[4:][:300]
+    if proc.returncode == 0 and out.startswith("UNCHECKED "):
+        return "unchecked", out[10:][:300]
+    # A nonzero exit, silence, or output in no known shape. The common
+    # cause is sys.executable pointing at something that is not Python.
+    detail = ((proc.stderr or "").strip() or out)[:300]
+    return "unchecked", (
+        f"the probe gave no verdict (rc={proc.returncode}, "
+        f"interpreter={sys.executable}): {detail or 'no output'}"
+    )
+
+
+def _store_quickcheck(db_path: str) -> tuple[_QuickCheckStatus, str]:
+    """Once-per-process-per-store quick_check verdict (cached, with detail)."""
+    key = os.path.abspath(db_path)
+    with _ENGINE_CACHE_LOCK:
+        cached = _QUICKCHECK_VERDICTS.get(key)
+    if cached is not None:
+        return cached
+    verdict: tuple[_QuickCheckStatus, str] = (
+        ("ok", "") if not os.path.exists(db_path)
+        else _run_quickcheck_subprocess(db_path)
+    )
+    with _ENGINE_CACHE_LOCK:
+        _QUICKCHECK_VERDICTS[key] = verdict
+    status, detail = verdict
+    if status == "damaged":
+        logger.error(
+            "YantrikDB store FAILED quick_check at open: db=%s (%s). The "
+            "open is refused and no engine will be constructed for this "
+            "store in this process. No automatic restore will be attempted.",
+            db_path, detail,
+        )
+    elif status == "unchecked":
+        logger.error(
+            "YantrikDB store integrity NOT CHECKED at open: db=%s (%s). "
+            "This says nothing about the store itself, so the open "
+            "proceeds and writes stay allowed. Fix the probe if this "
+            "keeps happening; until then this process is trusting the "
+            "store the way it did before the guard existed.",
+            db_path, detail,
+        )
+    return verdict
 
 
 class EmbeddedYantrikDBClient:
@@ -433,6 +613,7 @@ class EmbeddedYantrikDBClient:
 
         db_path = config.db_path or _default_db_path()
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._db_path = db_path
 
         # The engine reads its rerank pool from the environment once per
         # process, so it is handed over before any engine of this process
@@ -440,6 +621,28 @@ class EmbeddedYantrikDBClient:
         # recall (see _rerank_ready), not here.
         if config.recall_rerank:
             reranker.apply_pool(config.rerank_pool)
+
+        # quick_check at open, before the engine cache is consulted and
+        # long before an engine is constructed. A damaged store refuses
+        # the open outright, so no client for it ever exists in this
+        # process: engine open would migrate and possibly VACUUM the
+        # damage, recall would reinforce hits into it, and there is no
+        # client left to call recall_as_of on either. An unchecked store was already logged loudly by
+        # _store_quickcheck and opens normally. See the tri-state notes
+        # above _store_quickcheck.
+        self._quickcheck_status, _quickcheck_detail = _store_quickcheck(db_path)
+        if self._quickcheck_status == "damaged":
+            raise YantrikDBStoreIntegrityError(
+                f"YantrikDB store at {db_path} failed PRAGMA quick_check "
+                f"at open ({_quickcheck_detail}); the open is refused and "
+                "no engine was constructed, so this process has not "
+                "written to the store. Reads through this client are "
+                "unavailable too, because engine open and recall both "
+                "write. Investigate the store and repair or restore it "
+                "from a backup, then restart the process: the verdict is "
+                "cached for the process lifetime, and no automatic "
+                "restore is attempted."
+            )
 
         # Reuse an already-open engine for this database + embedder when one
         # exists in this process (see the cache notes above). Checked BEFORE
@@ -715,6 +918,12 @@ class EmbeddedYantrikDBClient:
             "status": "ok",
             "engine": "embedded",
             "embedder_attached": bool(self._db.has_embedder()),
+            # True only when quick_check actually ran and passed. A
+            # damaged store never reaches health(), because its open was
+            # refused, so False here means "unchecked" and the status
+            # field beside it says which state this client is in.
+            "store_quickcheck_ok": getattr(self, "_quickcheck_status", "unchecked") == "ok",
+            "store_quickcheck_status": getattr(self, "_quickcheck_status", "unchecked"),
         }
 
     # -- Memory ops ---------------------------------------------------
