@@ -37,6 +37,7 @@ class BlockingClient(MagicMock):
         self.think_max = 0
         self.think_active = 0
         self.think_gate = threading.Event()
+        self.think_entered = threading.Event()
         self.think_gate.set()
         self.think_fail = False
         self.remembered: list[str] = []
@@ -75,6 +76,7 @@ class BlockingClient(MagicMock):
             self.think_calls += 1
             self.think_active += 1
             self.think_max = max(self.think_max, self.think_active)
+        self.think_entered.set()
         self.think_gate.wait(10)
         with self._lock:
             self.think_active -= 1
@@ -220,6 +222,7 @@ def test_session_end_cannot_overlap_the_periodic_pass(provider_of):
     c.think_gate.clear()
     p._turn_number, p._last_maintenance_turn, p._last_maintenance_at = 5, -100, 0.0
     p.on_turn_start(5, "hello")
+    assert c.think_entered.wait(10)                # it runs in its own thread
     assert c.think_calls == 1
     p.on_session_end([])
     assert c.think_max == 1                        # the second pass was skipped, not queued
@@ -234,6 +237,7 @@ def test_explicit_think_does_not_overlap_maintenance(provider_of):
     c.think_gate.clear()
     p._turn_number, p._last_maintenance_turn, p._last_maintenance_at = 5, -100, 0.0
     p.on_turn_start(5, "hello")
+    assert c.think_entered.wait(10)                # the periodic pass holds the lock now
     out = p._do_think({})
     assert "another maintenance pass" in out
     assert c.think_max == 1
