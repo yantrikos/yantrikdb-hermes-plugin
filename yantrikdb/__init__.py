@@ -663,8 +663,8 @@ CORRECT_SCHEMA = {
 THINK_SCHEMA = {
     "name": "yantrikdb_think",
     "description": (
-        "Run a bounded memory maintenance pass: canonicalize near-duplicates, "
-        "flag contradictory or superseded facts, optionally mine co-occurrence "
+        "Run a bounded memory maintenance pass: flag contradictory or superseded "
+        "facts, optionally merge near-duplicates or mine co-occurrence "
         "patterns. Returns structured counts plus a `triggers` list suggesting "
         "follow-up actions. Call at natural break points (end of a project "
         "phase, a long user pause) — it is the most expensive operation and "
@@ -673,9 +673,16 @@ THINK_SCHEMA = {
     "parameters": {
         "type": "object",
         "properties": {
+            "consolidate": {
+                "type": "boolean",
+                "description": (
+                    "Also merge similar memories: their texts are joined into one "
+                    "memory and the originals leave normal recall. Default false."
+                ),
+            },
             "consolidation_limit": {
                 "type": "integer",
-                "description": "Max memories to consolidate this run (default: server-configured).",
+                "description": "With consolidate=true: max merges this run (default: server-configured).",
             },
             "run_pattern_mining": {
                 "type": "boolean",
@@ -1073,8 +1080,9 @@ HYGIENE_SCHEMA = {
         "`action=\"apply\"` acts on them: pass `consolidate=true` to run a "
         "canonicalization pass that merges duplicates, and/or "
         "`forget_rids=[...]` to delete specific memories. Use scan to decide, "
-        "apply to clean up. Forgetting is permanent — only forget rids you "
-        "(or the user) have confirmed are stale or wrong."
+        "apply to clean up. Forgetting erases the content for good, and "
+        "forgetting a merged memory also erases the ones behind it — only "
+        "forget rids you (or the user) have confirmed are stale or wrong."
     ),
     "parameters": {
         "type": "object",
@@ -1883,7 +1891,7 @@ def _estimate_importance(text: str) -> float:
     """Cheap heuristic for ambient writes via sync_turn.
 
     We can't tell a greeting from a decision without an LLM call; err
-    conservative. ``think()`` consolidates noise on session end.
+    conservative.
     """
     n = len(text.strip())
     if n < 40:
@@ -3397,7 +3405,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 if self._namespace_hint
                 else ""
             )
-            + "Self-maintaining memory: canonicalizes duplicates, surfaces "
+            + "Self-maintaining memory: surfaces "
             "contradictions, ranks with recency awareness, and explains recall. "
             "Use `yantrikdb_recall` before claiming facts about the user or "
             "past decisions — each result includes a why_retrieved reason list. "
@@ -3406,12 +3414,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
         )
         if "yantrikdb_think" in exposed:
             base += (
-                " Run `yantrikdb_think` at natural break points to consolidate "
-                "duplicates and surface contradictions."
+                " Run `yantrikdb_think` at natural break points to surface "
+                "contradictions."
             )
         else:
             base += (
-                " Consolidation runs automatically at the end of the session — "
+                " Maintenance runs automatically at the end of the session — "
                 "you don't need to trigger it."
             )
         if "yantrikdb_conflicts" in exposed:
@@ -5213,6 +5221,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._maintenance_skip_reason = ""
         try:
             resp = self._require_client().think(
+                run_consolidation=bool(args.get("consolidate", False)),
                 run_pattern_mining=bool(args.get("run_pattern_mining", False)),
                 consolidation_limit=args.get("consolidation_limit"),
             )
@@ -5586,7 +5595,9 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     self._maintenance_state = "running"
                     self._maintenance_skip_reason = ""
                     try:
-                        think = client.think(run_pattern_mining=False)
+                        think = client.think(
+                            run_consolidation=True, run_pattern_mining=False,
+                        )
                         result["consolidated"] = think.get("consolidation_count", 0)
                         result["conflicts_found"] = think.get("conflicts_found", 0)
                         self._maintenance_state = "completed"
@@ -6891,7 +6902,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
     # -- Optional hooks ---------------------------------------------------
 
     def on_session_end(self, messages: list[dict[str, Any]]) -> None:
-        """Run consolidation at session end, flushing pending writes first."""
+        """Run maintenance at session end, flushing pending writes first."""
         if self._cron_skipped or self._client is None or self._config is None:
             return
         if self._sync_thread and self._sync_thread.is_alive():
@@ -6913,7 +6924,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
             self._maintenance_failure_warned = True
             logger.warning(
                 "YantrikDB %s think failed after %d attempt(s): %s — self-maintenance "
-                "(consolidation, conflict scan, triggers) is not running. "
+                "(conflict scan, triggers) is not running. "
                 "Further failures log at DEBUG.",
                 reason, attempts, error,
             )
@@ -6971,6 +6982,7 @@ class YantrikDBMemoryProvider(MemoryProvider):
             ok = True
             try:
                 stats = self._client.think(
+                    run_consolidation=self._config.auto_consolidate,
                     run_pattern_mining=False,
                     run_personality=False,
                 )

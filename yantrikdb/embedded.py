@@ -1089,7 +1089,7 @@ class EmbeddedYantrikDBClient:
     def think(
         self,
         *,
-        run_consolidation: bool = True,
+        run_consolidation: bool = False,
         run_conflict_scan: bool = True,
         run_pattern_mining: bool = False,
         run_personality: bool = False,

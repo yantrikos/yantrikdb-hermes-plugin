@@ -136,9 +136,9 @@ class YantrikDBConfig:
     embedder_model2vec: str = ""    # HF model id for built-in Model2VecEmbedder loader (v0.4.2+); dim auto-probed
     embedder_huggingface: str = ""  # HF model id for built-in SentenceTransformerEmbedder loader (v0.4.2+); dim auto-probed
     embedding_dim: int = 0          # output dim; required for embedder_name and embedder_class paths, ignored for the two auto-probe paths above (bundled potion-2M is dim=64)
-    # maintenance_cadence (v0.12.0): consolidate during long-running sessions.
+    # maintenance_cadence (v0.12.0): maintenance during long-running sessions.
     #
-    # Consolidation and the gap→task loop both hang off `on_session_end`, and
+    # Maintenance and the gap→task loop both hang off `on_session_end`, and
     # Hermes fires that only at REAL session boundaries — CLI exit, `/reset`,
     # gateway session expiry — explicitly never per turn. For an agent that
     # runs continuously (a Pi on 24/7, a Telegram or Discord gateway) those
@@ -331,6 +331,11 @@ class YantrikDBConfig:
     top_k: int = DEFAULT_TOP_K
     max_text_len: int = DEFAULT_MAX_TEXT_LEN
     auto_think_on_session_end: bool = True
+    # Whether the automatic passes (session end and cadence) also merge
+    # similar memories. Off: a merge joins the texts into one memory and takes
+    # the originals out of recall, and from engine 0.31 forgetting that memory
+    # erases them for good. The agent can still ask for a merge.
+    auto_consolidate: bool = False
     # v0.4.15+ — after session-end think() emits triggers, automatically
     # acknowledge each pending trigger so the queue doesn't accumulate
     # across sessions for users who don't implement a consumer loop. Uses
@@ -698,6 +703,9 @@ class YantrikDBConfig:
             auto_think_on_session_end=_parse_bool(
                 _profile_env("YANTRIKDB_AUTO_THINK_ON_SESSION_END"), default=True,
             ),
+            auto_consolidate=_parse_bool(
+                _profile_env("YANTRIKDB_AUTO_CONSOLIDATE"), default=False,
+            ),
             auto_acknowledge_triggers=_parse_bool(
                 _profile_env("YANTRIKDB_AUTO_ACKNOWLEDGE_TRIGGERS"), default=False,
             ),
@@ -870,6 +878,7 @@ class YantrikDBConfig:
         bool_fields = {
             "skills_enabled",
             "auto_think_on_session_end",
+            "auto_consolidate",
             "auto_acknowledge_triggers",
             "surface_recent_skills",
             "auto_skill_attach",
@@ -1406,7 +1415,7 @@ class YantrikDBClient:
     def think(
         self,
         *,
-        run_consolidation: bool = True,
+        run_consolidation: bool = False,
         run_conflict_scan: bool = True,
         run_pattern_mining: bool = False,
         run_personality: bool = False,
