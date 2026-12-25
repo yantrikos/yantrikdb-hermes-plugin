@@ -3,7 +3,7 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
-## [Unreleased]
+## [0.39.0] — 2026-12-25 — similar memories are no longer merged automatically; engine 0.31
 
 ### Upgrade notes
 
