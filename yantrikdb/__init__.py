@@ -7890,7 +7890,157 @@ class YantrikDBMemoryProvider(MemoryProvider):
 
 def register(ctx: Any) -> None:
     """Register YantrikDB as a memory provider plugin."""
-    ctx.register_memory_provider(YantrikDBMemoryProvider())
+    provider = YantrikDBMemoryProvider()
+    ctx.register_memory_provider(provider)
+    _register_deferred_tools(ctx, provider)
+
+
+def _deferred_tool_names() -> frozenset:
+    """The host's effective ``tools.tool_search.defer`` set.
+
+    Resolved with Hermes's own config machinery, which applies the curated
+    default when the user names no list. Empty on any failure: no deferral
+    registrations, and the provider's tools keep the pre-deferral path.
+    """
+    try:
+        from tools.tool_search import load_config as _ts_load_config
+
+        return frozenset(_ts_load_config().effective_defer_tools)
+    except Exception:
+        pass
+    try:
+        from hermes_cli.config import load_config as _cli_load_config
+
+        raw = ((_cli_load_config() or {}).get("tools") or {}).get("tool_search") or {}
+        names = raw.get("defer") or []
+        return frozenset(str(n).strip() for n in names if str(n).strip())
+    except Exception:
+        return frozenset()
+
+
+def _configured_memory_provider() -> str | None:
+    """The host's configured ``memory.provider`` name, or None.
+
+    Read with the same config sources ``_deferred_tool_names`` uses:
+    the tool_search config object first, when it exposes the memory
+    section at all (mapping or attribute shape), then a plain
+    ``hermes_cli.config`` read, which is where ``memory.provider``
+    lives in a real host config. None when no source yields a name:
+    an unreadable config cannot prove which provider is active, and
+    the caller treats that the same as another provider being active.
+    """
+    try:
+        from tools.tool_search import load_config as _ts_load_config
+
+        cfg = _ts_load_config()
+        memory = getattr(cfg, "memory", None)
+        if isinstance(memory, dict):
+            name = memory.get("provider")
+            if name:
+                return str(name).strip()
+        elif memory is not None:
+            name = getattr(memory, "provider", None)
+            if name:
+                return str(name).strip()
+        name = getattr(cfg, "memory_provider", None)
+        if name:
+            return str(name).strip()
+    except Exception:
+        pass
+    try:
+        from hermes_cli.config import load_config as _cli_load_config
+
+        raw = (_cli_load_config() or {}).get("memory") or {}
+        name = raw.get("provider")
+        if name:
+            return str(name).strip()
+    except Exception:
+        pass
+    return None
+
+
+def _register_deferred_tools(ctx: Any, provider: YantrikDBMemoryProvider) -> None:
+    """Register the provider's defer-listed tools in the Hermes tool registry.
+
+    Hermes's tool_search bridge defers REGISTRY tools named in
+    ``tools.tool_search.defer``; memory-provider tools bypass that pipeline
+    because core appends their schemas to the tool surface after assembly.
+    Registering the defer-listed subset here (toolset ``"memory"``, the same
+    gate that exposes provider tools) puts them through the bridge like
+    every other deferred tool: assembly swaps them out of the visible array
+    into the catalog, and ``tool_call`` re-dispatches to the registry
+    handler below, which forwards to the provider. No schema is rewritten
+    and no tool's behaviour changes when invoked.
+
+    Registration happens ONLY when yantrikdb is the host's configured
+    memory provider (``memory.provider == "yantrikdb"``). ``register()``
+    also runs for providers that are merely being probed:
+    ``discover_memory_providers()`` loads every provider,
+    ``hermes memory setup`` loads each provider by name, and the web
+    memory-providers panel loads each listed provider. The collector in
+    those paths holds back an inactive provider's SKILLS, but
+    ``register_tool`` forwards to the real PluginContext, so without
+    this gate those processes would register yantrikdb's tools into
+    their registry (and their tool_search catalog) while another
+    provider is active. This matches how Hermes treats skills. A
+    config that cannot be read registers nothing either, since it
+    cannot prove yantrikdb is the active provider; the tools simply
+    keep the pre-deferral path.
+
+    Cron sessions: the registry copies are registered at register()
+    time, before ``initialize()`` can set ``_cron_skipped``, so a
+    deferred name can still be dispatched in a cron session even
+    though ``get_tool_schemas()`` then returns ``[]``. The handler
+    forwards to ``handle_tool_call``, which answers with the standard
+    tool error "YantrikDB is not active for this session." in that
+    state, the same answer the outright path gives, and touches no
+    state (a cron initialize builds no client at all). The flag is not
+    sticky: ``initialize()`` clears it for a non-cron session, so a
+    provider instance reused after a cron session serves the same
+    registry copies normally. Both sides are pinned by test.
+
+    Fail-open throughout: any failure leaves the provider registered and
+    its tools on the pre-deferral path. That includes a core without the
+    companion inject change (NousResearch/hermes-agent#168278): there the
+    outright append still lands, so the tools stay visible exactly as
+    before while the registry copies wait in the catalog. Nothing is lost
+    and nothing is duplicated; the payload saving arrives with the core
+    half.
+    """
+    if _configured_memory_provider() != "yantrikdb":
+        logger.debug(
+            "yantrikdb: deferred registration skipped; yantrikdb is "
+            "not the configured memory provider"
+        )
+        return
+    defer = _deferred_tool_names()
+    if not defer:
+        return
+    register_tool = getattr(ctx, "register_tool", None)
+    if not callable(register_tool):
+        return
+    for schema in provider.get_tool_schemas():
+        name = schema.get("name", "")
+        if name not in defer:
+            continue
+
+        def _handler(args: dict, _name: str = name, **_kwargs: Any) -> str:
+            return provider.handle_tool_call(_name, args or {})
+
+        try:
+            register_tool(
+                name=name,
+                toolset="memory",
+                schema=schema,
+                handler=_handler,
+                description=schema.get("description", ""),
+            )
+        except Exception:
+            # A failed secondary registration must not cost the provider
+            # itself; the tool stays on the pre-deferral path.
+            logger.debug(
+                "yantrikdb: deferred registration failed for %s", name, exc_info=True
+            )
 
 
 __all__ = [
