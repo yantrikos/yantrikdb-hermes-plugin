@@ -3,14 +3,16 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
-## [Unreleased]
+## [0.39.1] — 2026-12-31 — `hermes memory setup` works again after a catalog or Git install
 
 ### Fixed
 
-- `hermes memory setup yantrikdb` no longer fails with "'agent' is not a
-  package" after an install from the Hermes plugin catalog or from Git. Hermes
+- `hermes memory setup` no longer fails with "'agent' is not a package" on a
+  current Hermes (seen on 1.1.2) when this plugin was installed from the
+  plugin catalog or from Git. It failed whichever provider was picked. Hermes
   imports every Python file at the top of a plugin's folder, and a test helper
-  there replaced Hermes's own `agent` and `tools` modules. The helper is gone.
+  there replaced Hermes's own `agent` and `tools` modules. The helper is gone
+  (#193). Nothing else changes, and stored memories are not touched.
 
 ## [0.39.0] — 2026-12-25 — similar memories are no longer merged automatically; engine 0.31
 
