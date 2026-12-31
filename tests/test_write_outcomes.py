@@ -95,7 +95,8 @@ def test_cron_context_is_a_discard_with_reason(provider_module):
     assert _outcomes(p).get("sync|discarded|cron-context") == 1
 
 
-def test_empty_text_is_a_discard_with_reason(provider_module):
+def test_empty_text_is_a_discard_with_reason(provider_module, monkeypatch):
+    monkeypatch.setenv("YANTRIKDB_CAPTURE", "user")  # a ledger still accepts the reply
     p = _provider(provider_module, Client())
     p.sync_turn("   ", "answer")
     assert _outcomes(p).get("sync|discarded|empty") == 1

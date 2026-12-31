@@ -120,6 +120,9 @@ def _install_user_plugin(args: argparse.Namespace) -> int:
     print("       YANTRIKDB_NAMESPACE=hermes")
     print("  3. hermes memory status     # should show: Status: available [OK]")
     print()
+    print("Embedded capture defaults to conversation. A separate ledger stores scrubbed")
+    print("user and assistant messages and uses extra disk. Set YANTRIKDB_CAPTURE=user")
+    print("to skip the ledger. HTTP defaults to user-only capture.")
     print("Skills (opt-in, v0.3.0+): set YANTRIKDB_SKILLS_ENABLED=true")
     return 0
 

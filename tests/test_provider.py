@@ -308,10 +308,10 @@ class TestToolSchemas:
 
     def test_default_profile_is_core(self, provider_module):
         """v0.10.0 — tool schemas are re-sent every request, so the default
-        surface is the 7 an agent reaches for, not all 18."""
+        surface includes core tools and the embedded session reader."""
         p = provider_module.YantrikDBMemoryProvider()
         names = {s["name"] for s in p.get_tool_schemas()}
-        assert names == set(provider_module.CORE_TOOL_NAMES)
+        assert names == set(provider_module.CORE_TOOL_NAMES) | {"yantrikdb_session"}
 
     def test_full_profile_exposes_everything(self, provider_module, monkeypatch):
         monkeypatch.setenv("YANTRIKDB_TOOL_PROFILE", "full")
@@ -321,7 +321,6 @@ class TestToolSchemas:
         assert names == EXPECTED_TOOL_NAMES - {
             "yantrikdb_skill_search", "yantrikdb_skill_define",
             "yantrikdb_skill_outcome", "yantrikdb_packs", "yantrikdb_fleet",
-            "yantrikdb_session",  # follows `capture` (needs a ledger)
         }
         # Set equality above is the real guard: it forbids both a missing and
         # an unexpected tool. A hardcoded count on top of it only adds a
@@ -332,7 +331,11 @@ class TestToolSchemas:
         future tool addition to `core` can't quietly undo it."""
         import json
         p = provider_module.YantrikDBMemoryProvider()
-        core = len(json.dumps(p.get_tool_schemas()))
+        # Bound the entire default payload, including the new session reader.
+        assert len(json.dumps(p.get_tool_schemas())) <= 13000
+        # Retain the original savings target for the user-only profile.
+        monkeypatch.setenv("YANTRIKDB_CAPTURE", "user")
+        core = len(json.dumps(provider_module.YantrikDBMemoryProvider().get_tool_schemas()))
         monkeypatch.setenv("YANTRIKDB_TOOL_PROFILE", "full")
         full = len(json.dumps(
             provider_module.YantrikDBMemoryProvider().get_tool_schemas()))

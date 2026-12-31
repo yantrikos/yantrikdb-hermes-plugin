@@ -455,7 +455,7 @@ def test_conversation_without_the_cue_is_the_main_block(make_provider):
 def test_capture_user_block_is_byte_identical(make_provider):
     """No ledger: the block is the main block exactly, even for a cue question and
     even when the main store holds an assistant-role row; no fallback stats appear."""
-    p = make_provider(auto_recall_deadline_ms=5000)
+    p = make_provider(capture="user", auto_recall_deadline_ms=5000)
     assert p._capture == "user" and p._ledger is None
     _replay(p)
     p._client.remember("For dinner near the Pantheon I recommend Roscioli, book ahead.",

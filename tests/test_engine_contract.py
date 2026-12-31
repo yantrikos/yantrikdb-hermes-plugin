@@ -133,6 +133,7 @@ class TestThinkConfigKeys:
             {"run_pattern_mining": False},                       # hygiene apply
             {"run_pattern_mining": False, "run_personality": False},  # maintenance
             {"run_pattern_mining": True, "consolidation_limit": 5},   # think tool
+            {"run_consolidation": True},                              # hygiene
         ]
         for shape in shapes:
             unknown = set(captured_cfg(**shape)) - ENGINE_THINK_CONFIG_KEYS

@@ -136,9 +136,9 @@ class YantrikDBConfig:
     embedder_model2vec: str = ""    # HF model id for built-in Model2VecEmbedder loader (v0.4.2+); dim auto-probed
     embedder_huggingface: str = ""  # HF model id for built-in SentenceTransformerEmbedder loader (v0.4.2+); dim auto-probed
     embedding_dim: int = 0          # output dim; required for embedder_name and embedder_class paths, ignored for the two auto-probe paths above (bundled potion-2M is dim=64)
-    # maintenance_cadence (v0.12.0): consolidate during long-running sessions.
+    # maintenance_cadence (v0.12.0): maintenance during long-running sessions.
     #
-    # Consolidation and the gap→task loop both hang off `on_session_end`, and
+    # Maintenance and the gap→task loop both hang off `on_session_end`, and
     # Hermes fires that only at REAL session boundaries — CLI exit, `/reset`,
     # gateway session expiry — explicitly never per turn. For an agent that
     # runs continuously (a Pi on 24/7, a Telegram or Discord gateway) those
@@ -280,9 +280,9 @@ class YantrikDBConfig:
     # capture (#161): how much of each conversation is kept automatically.
     #
     #   "off"          — nothing is captured from turns.
-    #   "user" (default) — the user turn goes to the main store, exactly as
+    #   "user" — the user turn goes to the main store, exactly as
     #       before the ledger existed. The ledger is never opened.
-    #   "conversation" — every user and assistant message also goes to the
+    #   "conversation" (embedded default) — every user and assistant message also goes to the
     #       LEDGER, a separate store file (``ledger_path``); the main store
     #       still gets the user turn, as at "user" (0.35.1). Tool results are
     #       skipped (counted).
@@ -291,7 +291,7 @@ class YantrikDBConfig:
     #
     # Embedded mode only for now: in HTTP mode anything above "user" logs one
     # warning and behaves as "user". An unknown value reads as "user".
-    capture: str = "user"
+    capture: str = "conversation"
     # Per-role character limits for ledger records. Over the limit a record
     # keeps its head (60%) and tail (40%) around a marker with the original
     # length. Scrubbing runs on the whole text before the clip.
@@ -331,6 +331,11 @@ class YantrikDBConfig:
     top_k: int = DEFAULT_TOP_K
     max_text_len: int = DEFAULT_MAX_TEXT_LEN
     auto_think_on_session_end: bool = True
+    # Whether the automatic passes (session end and cadence) also merge
+    # similar memories. Off: a merge joins the texts into one memory and takes
+    # the originals out of recall, and from engine 0.31 forgetting that memory
+    # erases them for good. The agent can still ask for a merge.
+    auto_consolidate: bool = False
     # v0.4.15+ — after session-end think() emits triggers, automatically
     # acknowledge each pending trigger so the queue doesn't accumulate
     # across sessions for users who don't implement a consumer loop. Uses
@@ -624,8 +629,9 @@ class YantrikDBConfig:
 
     @classmethod
     def from_env(cls) -> YantrikDBConfig:
+        mode = _profile_env("YANTRIKDB_MODE", "embedded").strip().lower()
         return cls(
-            mode=_profile_env("YANTRIKDB_MODE", "embedded").strip().lower(),
+            mode=mode,
             url=_profile_env("YANTRIKDB_URL", DEFAULT_URL).rstrip("/"),
             token=_profile_env("YANTRIKDB_TOKEN", ""),
             db_path=_profile_env("YANTRIKDB_DB_PATH", ""),
@@ -648,7 +654,7 @@ class YantrikDBConfig:
                 _profile_env("YANTRIKDB_COMPRESSION_GIST"), default=True,
             ),
             scrub_hex_mode=_parse_hex_mode(_profile_env("YANTRIKDB_SCRUB_HEX_MODE", "cue")),
-            capture=_parse_capture(_profile_env("YANTRIKDB_CAPTURE", "user")),
+            capture=_capture_for_mode(mode),
             capture_limits=_profile_env(
                 "YANTRIKDB_CAPTURE_LIMITS", "user:25000,assistant:12000,tool:4000",
             ),
@@ -696,6 +702,9 @@ class YantrikDBConfig:
             ),
             auto_think_on_session_end=_parse_bool(
                 _profile_env("YANTRIKDB_AUTO_THINK_ON_SESSION_END"), default=True,
+            ),
+            auto_consolidate=_parse_bool(
+                _profile_env("YANTRIKDB_AUTO_CONSOLIDATE"), default=False,
             ),
             auto_acknowledge_triggers=_parse_bool(
                 _profile_env("YANTRIKDB_AUTO_ACKNOWLEDGE_TRIGGERS"), default=False,
@@ -869,6 +878,7 @@ class YantrikDBConfig:
         bool_fields = {
             "skills_enabled",
             "auto_think_on_session_end",
+            "auto_consolidate",
             "auto_acknowledge_triggers",
             "surface_recent_skills",
             "auto_skill_attach",
@@ -916,7 +926,16 @@ class YantrikDBConfig:
                     setattr(cfg, key, _parse_float(val, current))
                 else:
                     setattr(cfg, key, val)
+        # A JSON mode override changes the implicit default only. A profile's
+        # explicit capture preference still wins over that default.
+        if overrides.get("mode") and overrides.get("capture") in (None, ""):
+            cfg.capture = _capture_for_mode(cfg.mode)
         return cfg
+
+
+def _capture_for_mode(mode: str) -> str:
+    default = "conversation" if mode == "embedded" else "user"
+    return _parse_capture(_profile_env("YANTRIKDB_CAPTURE", default))
 
 
 _SCRUB_HEX_MODES = ("cue", "strict")
@@ -940,7 +959,7 @@ def _parse_hex_mode(raw: Any) -> str:
 
 
 def _parse_capture(raw: Any) -> str:
-    """off | user | conversation | full; empty or unknown reads as ``user`` (today's behaviour)."""
+    """off | user | conversation | full; empty or unknown still falls back to ``user``."""
     s = str(raw if raw is not None else "").strip().lower()
     if not s:
         return "user"
@@ -1396,7 +1415,7 @@ class YantrikDBClient:
     def think(
         self,
         *,
-        run_consolidation: bool = True,
+        run_consolidation: bool = False,
         run_conflict_scan: bool = True,
         run_pattern_mining: bool = False,
         run_personality: bool = False,

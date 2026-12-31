@@ -6,7 +6,7 @@ identifier the assistant stated ("merge commit 6b351b19", "#365") could not be f
 with the tool (0/24 on the identifier bisect set). The tool now adds a separate,
 labelled ``conversation`` section of verbatim ledger excerpts, capped in size, placed
 before ``results``. At ``capture=user`` and in HTTP mode there is no ledger and the
-output is byte-identical to 0.36.0 (golden file).
+output is byte-identical to 0.37.0 (golden comparison).
 
 The caps use a fixed backend and a fake ledger, so their numbers do not depend on
 ranking; the identifier-token tests and the end-to-end test use the real engine.
@@ -147,7 +147,7 @@ def _without_scores(payload: str) -> str:
     return json.dumps(d)
 
 
-# --- capture=user / HTTP: byte-identical to 0.36.0 -------------------------------------
+# --- capture=user / HTTP: byte-identical to 0.37.0 -------------------------------------
 # The golden file is 0.36.0's output (a9f77a9). Since 0.37.0 `scores` comes only with
 # explain=true: with it the output is 0.36.0's byte for byte, without it it is 0.36.0's
 # minus `scores` and nothing else.
@@ -158,8 +158,9 @@ def _check_golden(p):
     assert _golden_outputs(p) == [_without_scores(g) for g in golden]
 
 
-def test_golden_capture_user_is_byte_identical_to_0360(provider_module):
-    p = _provider(provider_module, _GOLDEN_MEMS)
+def test_golden_capture_user_is_byte_identical_to_0370(provider_module, monkeypatch):
+    p = _provider(provider_module, _GOLDEN_MEMS, monkeypatch=monkeypatch,
+                  env={"YANTRIKDB_CAPTURE": "user"})
     assert p._ledger is None
     _check_golden(p)
 
@@ -173,8 +174,9 @@ def test_golden_http_mode_at_capture_conversation_is_byte_identical(provider_mod
     _check_golden(p)
 
 
-def test_without_a_ledger_there_is_no_conversation_key(provider_module):
-    p = _provider(provider_module, _GOLDEN_MEMS)
+def test_without_a_ledger_there_is_no_conversation_key(provider_module, monkeypatch):
+    p = _provider(provider_module, _GOLDEN_MEMS, monkeypatch=monkeypatch,
+                  env={"YANTRIKDB_CAPTURE": "user"})
     out = json.loads(p.handle_tool_call("yantrikdb_recall", {"query": "which PR merged the fix"}))
     assert "conversation" not in out
 
@@ -547,7 +549,7 @@ def test_identifier_tokens_reach_the_assistant_turn(make_provider, query):
 
 @_needs_engine
 def test_capture_user_tool_output_has_no_section(make_provider):
-    p = make_provider()
+    p = make_provider(capture="user")
     assert p._capture == "user" and p._ledger is None
     _replay(p)
     out = json.loads(p.handle_tool_call("yantrikdb_recall", {"query": "What did PR #444 change?"}))

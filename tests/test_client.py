@@ -232,7 +232,7 @@ class TestRequestFormation:
         )
         client.think()
         body = mock_session.request.call_args.kwargs["json"]
-        assert body["run_consolidation"] is True
+        assert body["run_consolidation"] is False
         assert body["run_conflict_scan"] is True
         assert body["run_pattern_mining"] is False
         assert body["run_personality"] is False

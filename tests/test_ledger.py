@@ -125,15 +125,15 @@ def _main_user_rows(p) -> list[dict[str, Any]]:
 # --- capture=user: nothing changes --------------------------------------------------
 
 @_needs_engine
-def test_capture_user_is_the_default_and_touches_no_ledger(make_provider, provider_module, home,
+def test_capture_user_touches_no_ledger(make_provider, provider_module, home,
                                                           monkeypatch, client_module):
-    assert client_module.YantrikDBConfig().capture == "user"
+    assert client_module.YantrikDBConfig().capture == "conversation"
 
     def _refuse(*a, **k):  # any ledger activity at `user` is a failure
         raise AssertionError("ledger opened at capture=user")
 
     monkeypatch.setattr(provider_module.YantrikDBMemoryProvider, "_open_ledger", _refuse)
-    p = make_provider()
+    p = make_provider(capture="user")
     assert p._capture == "user" and p._ledger is None
     msgs = _conversation()
     _turn(p, msgs)
@@ -150,8 +150,9 @@ def test_capture_user_is_the_default_and_touches_no_ledger(make_provider, provid
 # --- capture=conversation ---------------------------------------------------------
 
 @_needs_engine
-def test_conversation_keeps_user_and_assistant_skips_tool_and_keeps_main_user_writes(make_provider, home):
-    p = make_provider(capture="conversation")
+@pytest.mark.parametrize("settings", [{}, {"capture": "conversation"}])
+def test_conversation_keeps_user_and_assistant_skips_tool_and_keeps_main_user_writes(make_provider, home, settings):
+    p = make_provider(**settings)
     assert p._capture == "conversation" and p._ledger is not None
     msgs = _conversation()
     _turn(p, msgs)
@@ -437,10 +438,32 @@ def test_delegation_writes_a_delegate_record(make_provider):
 
 # --- HTTP fallback and settings -------------------------------------------------------
 
-def test_http_mode_falls_back_to_user_with_one_warning(provider_module, monkeypatch, caplog):
+@pytest.mark.parametrize("level", ["off", "user", "conversation", "full"])
+def test_explicit_capture_config(client_module, monkeypatch, tmp_path, level):
+    monkeypatch.setenv("YANTRIKDB_MODE", "embedded")
+    monkeypatch.setenv("YANTRIKDB_CAPTURE", level)
+    config = client_module.YantrikDBConfig
+    assert config.load(tmp_path).capture == level
+    monkeypatch.setenv("YANTRIKDB_CAPTURE", "off" if level != "off" else "user")
+    (tmp_path / "yantrikdb.json").write_text('{"capture":"' + level + '"}', encoding="utf-8")
+    assert config.load(tmp_path).capture == level
+
+
+def test_json_mode_sets_implicit_capture(client_module, monkeypatch, tmp_path):
+    monkeypatch.delenv("YANTRIKDB_CAPTURE", raising=False)
+    monkeypatch.setenv("YANTRIKDB_MODE", "embedded")
+    (tmp_path / "yantrikdb.json").write_text('{"mode":"http"}', encoding="utf-8")
+    assert client_module.YantrikDBConfig.load(tmp_path).capture == "user"
+
+
+@pytest.mark.parametrize("requested", [None, "conversation"])
+def test_http_mode_user_default_and_explicit_fallback(provider_module, monkeypatch, caplog, requested):
     monkeypatch.setenv("YANTRIKDB_MODE", "http")
     monkeypatch.setenv("YANTRIKDB_TOKEN", "t")
-    monkeypatch.setenv("YANTRIKDB_CAPTURE", "conversation")
+    if requested:
+        monkeypatch.setenv("YANTRIKDB_CAPTURE", requested)
+    else:
+        monkeypatch.delenv("YANTRIKDB_CAPTURE", raising=False)
     remembered: list[tuple[str, dict]] = []
 
     class Client:
@@ -459,10 +482,10 @@ def test_http_mode_falls_back_to_user_with_one_warning(provider_module, monkeypa
     with caplog.at_level(logging.WARNING), patch.object(provider_module, "make_backend",
                                                         return_value=Client()):
         p.initialize("S1", platform="cli")
-    assert p._config.capture == "conversation"
+    assert p._config.capture == (requested or "user")
     assert p._capture == "user" and p._ledger is None
     warnings = [r for r in caplog.records if "capture=conversation needs embedded mode" in r.getMessage()]
-    assert len(warnings) == 1
+    assert len(warnings) == int(requested is not None)
     p._config.extraction_enabled = False
     p._config.conversation_buffer_enabled = False
     p.sync_turn("remember the deploy runs on fridays", "ok", session_id="S1")
@@ -576,3 +599,153 @@ def test_uidless_tool_call_only_turns_are_told_apart(make_provider):
     asst = [t for t in p._ledger.session_turns("S1") if t["metadata"]["role"] == "assistant"]
     assert len(asst) == 2
     assert "pytest -q" in asst[0]["text"] and "ruff check ." in asst[1]["text"]
+
+
+# Host-generated user-role messages must not become personal evidence (#455).
+@pytest.mark.parametrize("fields", [
+    {"display_kind": "process_complete"}, {"display_kind": "internal_notification"},
+    {"display_kind": "async_delegation_complete"}, {"display_kind": "unknown"},
+    {"platform_message_id": '["heartbeat","job","1"]'},
+    {"platform_message_id": '["completion","job","2"]'},
+    {"platform_message_id": '["async_delegation","job","3"]'},
+    {"platform_message_id": '["plugin","heartbeat","session","0123456789abcdef0123456789abcdef"]'},
+    {"platform_message_id": '["hook_wake","job","event"]'},
+    {"platform_message_id": '["loop-tick","route","run"]'},
+    {"platform_message_id": "task-0123456789abcdef"},
+    {"message_id": "task-fedcba9876543210"},
+    {"turn_provenance": {"turn_origin": "compression_summary"}},
+    {"turn_origin": "plugin_injection"}, {"internal": True}, {"a2a_peer": "helper"},
+    {"author_is_bot": True}, {"turn_author": {"is_bot": "true"}},
+])
+def test_host_metadata_without_marker(provider_module, fields):
+    classify = _sub(provider_module, "host_turns").host_user
+    assert classify({"role": "user", "content": "ordinary text", **fields})
+    assert not classify({"role": "assistant", "content": "ordinary text", **fields})
+    assert not classify({"role": "user", "content": "human", **fields, "turn_origin": "user_statement"})
+
+
+@pytest.mark.parametrize("message_id", [
+    "task-123", "task-0123456789abcdef0", "task-0123456789abcdeg", "channel:task-0123456789abcdef",
+    "task:123", "plugin:thread", "completion:42", "heartbeat:chat", "async_delegation:reply",
+    '["plugin","heartbeat","session"]', '["heartbeat","job","event","extra"]',
+    '["plugin","heartbeat","session","other"]', '["completion",{},1]', '["unknown","a","b"]',
+    '["plugin",', '["process_complete","thread",1]',
+])
+def test_unrelated_platform_ids_are_not_origin_evidence(provider_module, message_id):
+    classify = _sub(provider_module, "host_turns").host_user
+    assert not classify({"role": "user", "content": "human", "platform_message_id": message_id})
+
+
+@pytest.mark.parametrize("prefix", [
+    "[IMPORTANT: Background process job42 completed]", "[compression-summary, 12 turns]",
+    "[ASYNC DELEGATION complete]", "[A2A inbound from peer]", "HeartBeat wake", "⟦pulse⟧",
+])
+def test_host_markers_only_at_start_without_origin(provider_module, prefix):
+    classify = _sub(provider_module, "host_turns").host_user
+    msg = {"role": "user", "content": [{"text": "  " + prefix + " details"}]}
+    assert classify(msg)
+    assert not classify({**msg, "content": "I saw " + prefix})
+    assert not classify({**msg, "turn_origin": "user_statement"})
+    assert not classify({**msg, "display_kind": "steer"})
+    assert not classify({**msg, "turn_author": {"is_bot": False, "id": "person"}})
+
+
+@_needs_engine
+@pytest.mark.parametrize("capture", ["user", "conversation", "full"])
+def test_host_does_not_sync_extract_buffer_or_confirm(make_provider, capture):
+    p = make_provider(capture=capture, extraction_enabled=True, conversation_buffer_enabled=True)
+    with (patch.object(p._client, "remember", wraps=p._client.remember) as remember,
+          patch.object(p, "_extract_and_record") as extract,
+          patch.object(p, "_record_conversation_turns") as buffer):
+        p._prior_assistant_by_session["S1"] = "Not confirmed"
+        _turn(p, [{"role": "user", "message_uid": "bot", "content": "yes", "internal": True}])
+        p.sync_turn("[A2A inbound from peer] https://example.org", "")
+        _join(p)
+        assert not remember.called and not extract.called and not buffer.called
+        p.sync_turn("please merge PR 412", "OK")
+        _join(p)
+        assert extract.call_count == buffer.call_count == 1
+        assert len(_main_user_rows(p)) == 1
+
+
+@_needs_engine
+def test_host_mixed_slices_reconcile_without_borrowing_source(make_provider):
+    p = make_provider(capture="conversation", compression_gist=True)
+    human = {"role": "user", "message_uid": "u1", "turn_origin": "user_statement",
+             "content": "[compression-summary, 8 turns] please merge PR 412"}
+    host = {"role": "user", "message_uid": "h1", "content": "Machine-only detail",
+            "display_kind": "internal_notification"}
+    reply = {"role": "assistant", "content": "Answer", "message_uid": "a"}
+    _turn(p, [human, host, reply])
+    assert p._ledger.last_key("S1", [human, host, reply], "user") is None
+    assert not _main_user_rows(p)
+    tail = [{"role": "assistant", "content": "tail"}] * 5
+    late = dict(host, message_uid="h2")
+    msgs = [host, human, reply, *tail, late]
+    with (patch.object(p._client, "remember", wraps=p._client.remember) as remember,
+          patch.object(p._client, "recall", wraps=p._client.recall) as recall):
+        p.on_pre_compress(msgs)
+        _join(p)
+        assert remember.called and recall.called
+        assert "Machine-only" not in str(remember.call_args_list) + str(recall.call_args_list)
+        assert "merge PR 412" in str(remember.call_args_list)
+    p.on_session_end([*msgs, dict(host, message_uid="h3")])
+    users = [t["text"] for t in p._ledger.session_turns("S1") if t["source"] == "user"]
+    assert users == [human["content"]]
+
+
+@_needs_engine
+def test_sync_author_only_applies_to_current_event(make_provider):
+    p = make_provider(capture="conversation")
+    human = {"role": "user", "content": "human", "message_uid": "first"}
+    bot = {"role": "user", "content": "machine", "message_uid": "second"}
+    p.sync_turn("machine", "", messages=[human, bot], turn_author={"is_bot": True})
+    _join(p)
+    assert "turn_author" not in bot
+    p.on_session_end([human, bot])
+    assert [t["text"] for t in p._ledger.session_turns("S1")] == ["human"]
+    assert not _main_user_rows(p)
+
+
+@_needs_engine
+@pytest.mark.parametrize("capture", ["user", "conversation", "full"])
+def test_host_reply_only_reaches_the_assistant_ledger(make_provider, capture):
+    p = make_provider(capture=capture, extraction_enabled=True, conversation_buffer_enabled=True)
+    notice = {"role": "user", "message_uid": "notice", "content": "Job completed",
+              "display_kind": "async_delegation_complete"}
+    reply = {"role": "assistant", "message_uid": "reply", "content": "The report is ready."}
+    with (patch.object(p, "_extract_and_record") as extract,
+          patch.object(p, "_record_conversation_turns") as buffer):
+        _turn(p, [notice, reply])
+        assert not extract.called and not buffer.called
+        if capture == "user":
+            assert p._ledger is None
+        else:
+            turn, = p._ledger.session_turns("S1")
+            assert turn["metadata"]["role"] == "assistant"
+            assert turn["source"] == "inference" and turn["text"] == reply["content"]
+
+        # A later confirmation must never promote this reply to a user fact.
+        _turn(p, [{"role": "user", "message_uid": "confirm", "content": "yes"}])
+        assert extract.call_count == 1 and extract.call_args.kwargs["speaker"] == "user"
+        assert buffer.call_count == 1 and buffer.call_args.kwargs["user_content"] == "yes"
+
+
+@_needs_engine
+@pytest.mark.parametrize("host_first", [True, False])
+def test_opening_prompt_keeps_its_own_origin_when_another_user_row_follows(make_provider, host_first):
+    p = make_provider(capture="conversation")
+    opening = {"role": "user", "content": "please merge PR 412", "message_uid": "open",
+               "display_kind": "process_complete" if host_first else "steer"}
+    later = {"role": "user", "content": "later", "message_uid": "after",
+             "display_kind": "steer" if host_first else "process_complete"}
+    p.sync_turn(opening["content"], "", messages=[opening, later])
+    _join(p)
+    turn, = p._ledger.session_turns("S1")
+    assert turn["text"] == (later if host_first else opening)["content"]
+    if host_first:
+        assert not _main_user_rows(p)
+    else:
+        row, = _main_user_rows(p)
+        assert row["metadata"]["message_uid"] == "open"
+        assert row["metadata"]["src"]["rid"] == turn["rid"]

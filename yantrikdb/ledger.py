@@ -1,17 +1,17 @@
 """Conversation ledger (#161): every message, any role, one record each, in its own store.
 
-The main store keeps what the user said (``capture=user``, the default and exactly the
-behaviour before this module existed). From ``capture=conversation`` upward the plugin
+The main store keeps what the user said. At the embedded default
+``capture=conversation`` and at ``capture=full`` the plugin
 also keeps the whole conversation here, in a **separate store file** (``ledger_path``,
 default ``yantrikdb-ledger.db`` beside the main store). A separate file, not a
 namespace: the vector index and the FTS table are shared by every namespace of a store,
 so a large raw lane in the main store would change what the main lane ranks
-(yantrikos/yantrikdb#414). Deleting the file restores the previous behaviour.
+(yantrikos/yantrikdb#414).
 
 Levels:
 
     off           nothing is captured automatically
-    user          main store, user turns (today); the ledger is never opened
+    user          main store, user turns only; the ledger is never opened
     conversation  as user, plus the ledger: user and assistant messages; tool results are skipped
                   (counted) until receipts and mentions (#164) land
     full          ledger: as conversation, plus the scrubbed, clipped tool output
@@ -58,12 +58,13 @@ from typing import Any
 
 from .client import YantrikDBClientError, YantrikDBError
 from .client import _parse_capture as parse_capture
+from .host_turns import content_text, host_user
 from .scrub import ScrubError
 
 logger = logging.getLogger(__name__)
 
 CAPTURE_LEVELS = ("off", "user", "conversation", "full")
-DEFAULT_CAPTURE = "user"
+DEFAULT_CAPTURE = "conversation"
 DEFAULT_CAPTURE_LIMITS: dict[str, int] = {"user": 25000, "assistant": 12000, "tool": 4000}
 DEFAULT_CAPTURE_LIMITS_TEXT = "user:25000,assistant:12000,tool:4000"
 DEFAULT_LEDGER_FILENAME = "yantrikdb-ledger.db"
@@ -149,21 +150,6 @@ def clip(text: str, limit: int) -> tuple[str, int | None]:
 # ---------------------------------------------------------------------------
 # Message helpers
 # ---------------------------------------------------------------------------
-
-def _content_text(content: Any) -> str:
-    """Text of a message's content: a string, or the text parts of a part list."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for p in content:
-            if isinstance(p, str):
-                parts.append(p)
-            elif isinstance(p, dict) and isinstance(p.get("text"), str):
-                parts.append(p["text"])
-        return "\n".join(parts)
-    return "" if content is None else str(content)
-
 
 def _message_time(msg: dict[str, Any]) -> float | None:
     """The message's own timestamp, epoch seconds, when the host supplied one."""
@@ -471,6 +457,14 @@ class Ledger:
                     continue
                 if guard is not None and not guard():
                     break
+                if host_user(msg):
+                    # A later reconciliation may lack sync's turn_author. Only a
+                    # UID identifies the same event across slices. A human can
+                    # repeat identical text without a UID.
+                    if ikey.startswith("uid:"):
+                        st.passed.add(ikey)
+                    self._skip("ledger.user", "host-generated")
+                    continue
                 if role == "tool" and self.level != "full":
                     # Not stored raw at `conversation`; receipts and mentions (#164)
                     # will be extracted from it here once they exist.
@@ -485,7 +479,7 @@ class Ledger:
 
     def _render(self, st: _Session, msg: dict[str, Any], role: str) -> tuple[str, dict[str, Any]]:
         """Unscrubbed text and the role-specific metadata of one message."""
-        text = _content_text(msg.get("content"))
+        text = content_text(msg.get("content"))
         extra: dict[str, Any] = {}
         if role == "assistant" and msg.get("tool_calls"):
             calls, lines = [], []
@@ -723,7 +717,7 @@ class Ledger:
         for pos in range(len(messages) - 1, -1, -1):
             msg = messages[pos]
             if isinstance(msg, dict) and msg.get("role") == role:
-                return message_key(session_id, pos, msg)
+                return None if host_user(msg) else message_key(session_id, pos, msg)
         return None
 
     def get_turn(self, rid: str) -> dict[str, Any] | None:
