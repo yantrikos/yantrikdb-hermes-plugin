@@ -8,7 +8,6 @@ think() keys (since 0.15.0), and a final think() must not fail there.
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
