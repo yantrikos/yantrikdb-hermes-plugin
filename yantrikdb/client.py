@@ -1140,6 +1140,10 @@ class YantrikDBClient:
     # yantrikdb-server's RecallRequest has no rerank field (its rerank stage is
     # an identity seam), so the provider never asks this backend to rerank.
     supports_rerank = False
+    # The HTTP think endpoint cannot limit a merge to one namespace: the
+    # server parses only the keys it knows and drops `consolidation_namespace`
+    # silently, so a scoped merge request would run store-wide. Fail closed.
+    supports_consolidation_namespace = False
 
     def __init__(self, config: YantrikDBConfig, session: Session | None = None):
         self.config = config
@@ -1431,11 +1435,20 @@ class YantrikDBClient:
         consolidation_namespace: str | None = None,
     ) -> dict[str, Any]:
         # No bare `namespace` in the body — think() is store-wide, and the
-        # server's /v1/think parser never read that key (issue #87). Only the
-        # consolidation phase can be scoped, and only on engine >= 0.32.0:
-        # `consolidation_namespace` scopes that phase (with its gate and scan
-        # cursor); every other phase stays store-wide. It is sent only when
-        # the caller sets it — older engines reject unknown think() keys.
+        # server's /v1/think parser never read that key (issue #87).
+        #
+        # `consolidation_namespace` is deliberately NOT sent here. The server's
+        # think parser drops keys it does not know without an error, so a
+        # scoped merge would merge the whole store while the caller believes
+        # only one namespace is touched. Fail closed: refuse the merge before
+        # sending anything, and say that nothing was merged.
+        namespace = (consolidation_namespace or "").strip()
+        if namespace and run_consolidation:
+            raise YantrikDBClientError(
+                "this server can't limit a merge to one namespace; nothing was "
+                "merged. Use the embedded backend (engine 0.32.0 or newer) or "
+                "run the pass without consolidation."
+            )
         body: dict[str, Any] = {
             "run_consolidation": run_consolidation,
             "run_conflict_scan": run_conflict_scan,
@@ -1444,8 +1457,6 @@ class YantrikDBClient:
         }
         if consolidation_limit is not None:
             body["consolidation_limit"] = int(consolidation_limit)
-        if consolidation_namespace is not None:
-            body["consolidation_namespace"] = consolidation_namespace
         return self._request("POST", "/v1/think", body)
 
     def conflicts(self, *, namespace: str | None = None, status: str | None = "open") -> dict[str, Any]:

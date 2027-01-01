@@ -687,9 +687,12 @@ THINK_SCHEMA = {
             "consolidation_namespace": {
                 "type": "string",
                 "description": (
-                    "With consolidate=true: restrict the consolidation phase to "
-                    "this namespace (engine 0.32.0 or newer; every other phase "
-                    "stays store-wide). Omit for a store-wide pass."
+                    "With consolidate=true: restrict the merge to this namespace "
+                    "(embedded backend with engine 0.32.0 or newer; other "
+                    "phases stay store-wide). Defaults to "
+                    "YANTRIKDB_CONSOLIDATION_NAMESPACE when set. A backend that "
+                    "cannot honor the scope refuses the merge (nothing merged) "
+                    "rather than merging the whole store."
                 ),
             },
             "run_pattern_mining": {
@@ -2120,6 +2123,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
         # One warning names it; the rest stay quiet so a persistently
         # unreachable store cannot flood a long-running agent's log.
         self._maintenance_failure_warned: bool = False
+        # One warning when a configured consolidation scope cannot be honored
+        # by the active backend (HTTP server, or engine < 0.32.0): the pass
+        # then runs without the merge instead of failing or merging store-wide.
+        self._scoped_consolidation_warned: bool = False
 
         self._prefetch_lock = threading.Lock()
         # Request identity for the prefetch cache. A block is served only for the
@@ -5228,14 +5235,20 @@ class YantrikDBMemoryProvider(MemoryProvider):
         self._maintenance_state = "running"
         self._maintenance_skip_reason = ""
         try:
+            consolidate = bool(args.get("consolidate", False))
+            scoped = (
+                (args.get("consolidation_namespace") or "").strip()
+                or (self._config.consolidation_namespace if self._config else "")
+                or ""
+            ).strip()
             resp = self._require_client().think(
-                run_consolidation=bool(args.get("consolidate", False)),
+                run_consolidation=consolidate,
                 run_pattern_mining=bool(args.get("run_pattern_mining", False)),
                 consolidation_limit=args.get("consolidation_limit"),
-                # Engine >= 0.32.0 only; None leaves the call unchanged.
-                consolidation_namespace=(
-                    args.get("consolidation_namespace") or None
-                ),
+                # Only a merge can be scoped; without consolidation the key
+                # means nothing and older engines reject it as unknown. The
+                # backend refuses a scoped merge it cannot honor (fail closed).
+                consolidation_namespace=(scoped if consolidate and scoped else None),
             )
         except BaseException:
             self._maintenance_state = "failed"
@@ -5609,6 +5622,13 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     try:
                         think = client.think(
                             run_consolidation=True, run_pattern_mining=False,
+                            # A configured scope applies here too: an explicit
+                            # `consolidate` must not silently merge the whole
+                            # store when the operator asked for one namespace.
+                            consolidation_namespace=(
+                                (self._config.consolidation_namespace or "").strip()
+                                or None
+                            ),
                         )
                         result["consolidated"] = think.get("consolidation_count", 0)
                         result["conflicts_found"] = think.get("conflicts_found", 0)
@@ -6930,6 +6950,15 @@ class YantrikDBMemoryProvider(MemoryProvider):
             return
         self._run_maintenance(reason="session-end")
 
+    def _supports_consolidation_scope(self) -> bool:
+        """Whether the active backend can limit a merge to one namespace.
+
+        Only the embedded client on engine >= 0.32.0 can; the HTTP server
+        drops the key, and older engines reject it. Everything else is a
+        fail-closed "no": never fall back to a store-wide merge.
+        """
+        return getattr(self._client, "supports_consolidation_namespace", False) is True
+
     def _record_maintenance_failure(self, reason: str, error: Exception, attempts: int) -> None:
         self._maintenance_failures += 1
         if not self._maintenance_failure_warned:
@@ -6993,15 +7022,30 @@ class YantrikDBMemoryProvider(MemoryProvider):
             stats: dict[str, Any] = {}
             ok = True
             try:
+                scoped = (self._config.consolidation_namespace or "").strip() or None
+                consolidate = self._config.auto_consolidate
+                if scoped and consolidate and not self._supports_consolidation_scope():
+                    # Fail closed without losing the rest of the pass: warn
+                    # once, skip the merge, keep conflict scan and triggers.
+                    if not self._scoped_consolidation_warned:
+                        self._scoped_consolidation_warned = True
+                        logger.warning(
+                            "YantrikDB %s: YANTRIKDB_CONSOLIDATION_NAMESPACE=%s "
+                            "cannot be honored by this backend (HTTP server or "
+                            "engine < 0.32.0); skipping the consolidation merge "
+                            "and running the remaining phases unscoped.",
+                            reason, scoped,
+                        )
+                    consolidate = False
                 stats = self._client.think(
-                    run_consolidation=self._config.auto_consolidate,
+                    run_consolidation=consolidate,
                     run_pattern_mining=False,
                     run_personality=False,
-                    # Engine >= 0.32.0: scope the consolidation phase only.
-                    # None (empty config) leaves the call byte-identical to
-                    # before, so older engines never see the key.
+                    # Engine >= 0.32.0 only, and only when the merge runs:
+                    # None leaves the call byte-identical to before, so older
+                    # engines never see the key.
                     consolidation_namespace=(
-                        self._config.consolidation_namespace or None
+                        scoped if consolidate and scoped else None
                     ),
                 )
                 logger.info(
