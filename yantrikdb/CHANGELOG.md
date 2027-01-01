@@ -3,6 +3,25 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [0.40.0] — 2027-01-01 — engine 0.32
+
+### Changed
+
+- **Admits engine 0.32.x** ([release notes](https://github.com/yantrikos/yantrikdb/releases/tag/v0.32.0)).
+  The database format does not change, and no plugin code changes. What the
+  engine brings:
+  - Ordinary phrases such as "Work Graph" are no longer taken for people, so
+    recall keeps their words in the keyword search. This applies to new
+    entries. For a store you already have, `YANTRIKDB_PERSON_FILTER=off` does
+    the same.
+  - The first start no longer gets stuck on a silent or crawling model download.
+- An update in place can keep the engine you have: Hermes only replaces it when
+  the plugin no longer accepts it.
+
+### Documentation
+
+- The README's version status and tool counts are current again.
+
 ## [0.39.1] — 2026-12-31 — `hermes memory setup` works again after a catalog or Git install
 
 ### Fixed
