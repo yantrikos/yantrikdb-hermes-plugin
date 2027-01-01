@@ -1126,9 +1126,12 @@ class EmbeddedYantrikDBClient:
             raise _map_engine_error("think", e) from e
         return out if isinstance(out, dict) else {}
 
-    def conflicts(self, *, namespace: str | None = None) -> dict[str, Any]:
+    def conflicts(self, *, namespace: str | None = None, status: str | None = "open") -> dict[str, Any]:
+        kwargs: dict[str, Any] = {"namespace": namespace or self.config.namespace}
+        if status:
+            kwargs["status"] = status
         try:
-            out = self._db.get_conflicts(namespace=namespace or self.config.namespace)
+            out = self._db.get_conflicts(**kwargs)
         except Exception as e:
             raise _map_engine_error("conflicts", e) from e
         items = list(out) if out else []
