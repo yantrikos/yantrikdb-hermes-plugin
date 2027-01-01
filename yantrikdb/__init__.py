@@ -5626,9 +5626,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                             # `consolidate` must not silently merge the whole
                             # store when the operator asked for one namespace.
                             consolidation_namespace=(
-                                (self._config.consolidation_namespace or "").strip()
-                                or None
-                            ),
+                                (self._config.consolidation_namespace if self._config else "")
+                                or ""
+                            ).strip()
+                            or None,
                         )
                         result["consolidated"] = think.get("consolidation_count", 0)
                         result["conflicts_found"] = think.get("conflicts_found", 0)
