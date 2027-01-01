@@ -1435,9 +1435,14 @@ class YantrikDBClient:
             body["consolidation_limit"] = int(consolidation_limit)
         return self._request("POST", "/v1/think", body)
 
-    def conflicts(self, *, namespace: str | None = None) -> dict[str, Any]:
-        params = {"namespace": namespace} if namespace else None
-        return self._request("GET", "/v1/conflicts", params=params)
+    def conflicts(self, *, namespace: str | None = None, status: str | None = "open") -> dict[str, Any]:
+        """List memory conflicts; ``status`` defaults to "open" (issue #137)."""
+        params: dict[str, Any] = {}
+        if namespace:
+            params["namespace"] = namespace
+        if status:
+            params["status"] = status
+        return self._request("GET", "/v1/conflicts", params=params or None)
 
     # ----- Trigger lifecycle (v0.4.13+) ------------------------------
     #

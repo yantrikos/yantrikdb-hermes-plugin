@@ -604,6 +604,42 @@ class TestListRecordsNamespaceForwarding:
         )
 
 
+class TestConflictsStatusParam:
+    """issue #137 — the tool promises open contradictions, so the client asks
+    the engine for that status instead of taking the unfiltered default."""
+
+    @staticmethod
+    def _client(embedded_module, rows, base="hermes"):
+        class _SpyEngine:
+            def __init__(self):
+                self.calls = []
+
+            def get_conflicts(self, **kwargs):
+                self.calls.append(kwargs)
+                return rows
+
+        c = object.__new__(embedded_module.EmbeddedYantrikDBClient)
+        c._db = _SpyEngine()
+        c.config = types.SimpleNamespace(namespace=base)
+        return c
+
+    def test_asks_the_engine_for_open_conflicts(self, embedded_module):
+        c = self._client(embedded_module, [])
+        c.conflicts()
+        assert c._db.calls[0]["status"] == "open"
+
+    def test_a_caller_can_ask_for_resolved(self, embedded_module):
+        rows = [{"conflict_id": "c-done", "status": "resolved"}]
+        c = self._client(embedded_module, rows)
+        assert c.conflicts(status="resolved")["conflicts"] == rows
+        assert c._db.calls[0]["status"] == "resolved"
+
+    def test_status_none_relays_every_status(self, embedded_module):
+        c = self._client(embedded_module, [])
+        c.conflicts(status=None)
+        assert "status" not in c._db.calls[0]
+
+
 # ---------------------------------------------------------------------------
 # Path 3b — the class comes from a FILE, not from an import path
 # ---------------------------------------------------------------------------
