@@ -262,7 +262,32 @@ class TestRequestFormation:
         assert mock_session.request.call_args.kwargs["json"] is None
         assert mock_session.request.call_args.kwargs["params"] == {
             "namespace": "hermes:workspace:coder",
+            "status": "open",
         }
+
+    def test_conflicts_defaults_to_open_status(self, client, mock_session):
+        """issue #137 — the description promises open contradictions, so the
+        request asks the server for that status (the server filters)."""
+        mock_session.request.return_value = _make_response(200, {"conflicts": []})
+        client.conflicts(namespace="hermes:workspace:coder")
+        assert mock_session.request.call_args.kwargs["params"] == {
+            "namespace": "hermes:workspace:coder",
+            "status": "open",
+        }
+
+    def test_conflicts_forwards_an_explicit_status(self, client, mock_session):
+        mock_session.request.return_value = _make_response(200, {"conflicts": []})
+        client.conflicts(status="resolved")
+        assert mock_session.request.call_args.kwargs["params"] == {"status": "resolved"}
+
+    def test_conflicts_status_none_sends_no_filter(self, client, mock_session):
+        mock_session.request.return_value = _make_response(200, {"conflicts": [
+            {"conflict_id": "c-open", "status": "open"},
+            {"conflict_id": "c-done", "status": "resolved"},
+        ]})
+        resp = client.conflicts(status=None)
+        assert mock_session.request.call_args.kwargs["params"] is None
+        assert len(resp["conflicts"]) == 2
 
     def test_relate(self, client, mock_session):
         mock_session.request.return_value = _make_response(200, {"edge_id": "e1"})
