@@ -244,3 +244,80 @@ def test_the_guard_does_not_trust_the_turn_number_alone(provider_module, mock_cl
 
     assert p._maintenance_state == "failed"
     assert p._last_maintenance_turn == 2 * CADENCE, "the old generation overwrote the new session's marker"
+
+
+# ---- #111: the agent sees one line when the last maintenance pass failed ----
+
+FAILURE_LINE = "the last maintenance pass failed"
+
+
+def _prompt_line_count(p) -> int:
+    return sum(1 for line in p.system_prompt_block().splitlines()
+               if FAILURE_LINE in line)
+
+
+def test_clean_maintenance_shows_no_failure_line(provider_module, mock_client, monkeypatch, tmp_path):
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    p._maintenance_state = "completed"
+    p._maintenance_failures = 0
+    p._last_maintenance_failed = False
+    assert FAILURE_LINE not in p.system_prompt_block()
+
+
+def test_failed_maintenance_shows_exactly_one_line(provider_module, mock_client, monkeypatch, tmp_path):
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    p._maintenance_state = "failed"
+    p._maintenance_failures = 1
+    p._last_maintenance_failed = True
+    assert _prompt_line_count(p) == 1
+    block = p.system_prompt_block()
+    assert "1 consecutive failure" in block
+    assert "may be incomplete" in block
+
+
+def test_failure_line_persists_across_a_skipped_cadence(provider_module, mock_client, monkeypatch, tmp_path):
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    p._maintenance_state = "skipped"
+    p._maintenance_failures = 2
+    p._last_maintenance_failed = True
+    assert _prompt_line_count(p) == 1
+    assert "2 consecutive failures" in p.system_prompt_block()
+
+
+def test_failure_line_is_cleared_by_a_completed_pass(provider_module, mock_client, monkeypatch, tmp_path):
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    p._maintenance_state = "failed"
+    p._maintenance_failures = 3
+    p._last_maintenance_failed = True
+    assert _prompt_line_count(p) == 1
+    p._maintenance_state = "completed"
+    p._maintenance_failures = 0
+    p._last_maintenance_failed = False
+    assert FAILURE_LINE not in p.system_prompt_block()
+
+
+def test_failed_pass_sets_the_flag_and_skip_does_not_clear_it(provider_module, mock_client, monkeypatch, tmp_path):
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    mock_client.think.side_effect = provider_module.YantrikDBClientError("boom")
+    assert p._run_maintenance(reason="test") is False
+    assert p._last_maintenance_failed is True
+    p._maintenance_state = "skipped"
+    assert _prompt_line_count(p) == 1
+    # a completed pass clears the flag (even if state was skipped before)
+    mock_client.think.side_effect = None
+    mock_client.think.return_value = {"consolidation_count": 0, "conflicts_found": 0,
+                                      "duration_ms": 1}
+    assert p._run_maintenance(reason="test") is True
+    assert p._last_maintenance_failed is False
+    assert FAILURE_LINE not in p.system_prompt_block()
+
+
+def test_explicit_think_success_clears_stale_failure(provider_module, mock_client, monkeypatch, tmp_path):
+    p = _provider(provider_module, mock_client, monkeypatch, tmp_path)
+    p._last_maintenance_failed = True
+    p._maintenance_failures = 2
+    mock_client.think.return_value = {"consolidation_count": 0, "conflicts_found": 0,
+                                      "duration_ms": 1}
+    p._do_think({})
+    assert p._last_maintenance_failed is False
+    assert FAILURE_LINE not in p.system_prompt_block()
