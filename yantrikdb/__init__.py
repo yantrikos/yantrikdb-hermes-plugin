@@ -684,6 +684,14 @@ THINK_SCHEMA = {
                 "type": "integer",
                 "description": "With consolidate=true: max merges this run (default: server-configured).",
             },
+            "consolidation_namespace": {
+                "type": "string",
+                "description": (
+                    "With consolidate=true: restrict the consolidation phase to "
+                    "this namespace (engine 0.32.0 or newer; every other phase "
+                    "stays store-wide). Omit for a store-wide pass."
+                ),
+            },
             "run_pattern_mining": {
                 "type": "boolean",
                 "description": "Also mine temporal and co-occurrence patterns. Default false.",
@@ -5224,6 +5232,10 @@ class YantrikDBMemoryProvider(MemoryProvider):
                 run_consolidation=bool(args.get("consolidate", False)),
                 run_pattern_mining=bool(args.get("run_pattern_mining", False)),
                 consolidation_limit=args.get("consolidation_limit"),
+                # Engine >= 0.32.0 only; None leaves the call unchanged.
+                consolidation_namespace=(
+                    args.get("consolidation_namespace") or None
+                ),
             )
         except BaseException:
             self._maintenance_state = "failed"
@@ -6985,6 +6997,12 @@ class YantrikDBMemoryProvider(MemoryProvider):
                     run_consolidation=self._config.auto_consolidate,
                     run_pattern_mining=False,
                     run_personality=False,
+                    # Engine >= 0.32.0: scope the consolidation phase only.
+                    # None (empty config) leaves the call byte-identical to
+                    # before, so older engines never see the key.
+                    consolidation_namespace=(
+                        self._config.consolidation_namespace or None
+                    ),
                 )
                 logger.info(
                     "YantrikDB %s think: consolidated=%s conflicts=%s duration_ms=%s",

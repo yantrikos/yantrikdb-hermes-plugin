@@ -1094,21 +1094,22 @@ class EmbeddedYantrikDBClient:
         run_pattern_mining: bool = False,
         run_personality: bool = False,
         consolidation_limit: int | None = None,
+        consolidation_namespace: str | None = None,
     ) -> dict[str, Any]:
-        # NO `namespace` KEY HERE, and no namespace parameter — see issue #87.
-        # `think()` is store-wide on every backend and always has been. The
-        # engine's ThinkConfig has no namespace field, and the server's
-        # /v1/think body parser ignores the key, so passing it never scoped
-        # anything; it was silently dropped. Engine 0.15.0 then made the
-        # binding reject unknown config keys, which turned that silent no-op
-        # into a hard failure and took embedded self-maintenance down
-        # completely — undetected, because the caller logged it at DEBUG.
+        # NO bare `namespace` KEY HERE, and no namespace parameter — see issue
+        # #87. think() is store-wide; a bare `namespace` was silently dropped
+        # until engine 0.15.0 made the binding reject unknown config keys.
         #
-        # Dropping it costs no isolation. Namespace safety lives BELOW
-        # think(), not in its arguments: consolidation groups candidates by
-        # namespace before clustering, and the conflict scans join on equal
-        # namespaces. A multi-agent store consolidates each namespace on its
-        # own during one store-wide pass.
+        # What exists since engine 0.32.0 is narrower: `consolidation_namespace`
+        # scopes the **consolidation phase only** (with its min_active_memories
+        # gate and its own scan cursor); every other phase stays store-wide.
+        # It is sent only when the caller sets it, because engines before
+        # 0.32.0 reject the key as unknown and a final think() would fail.
+        #
+        # Namespace safety for the other phases lives BELOW think(), not in its
+        # arguments: consolidation groups candidates by namespace before
+        # clustering, and the conflict scans join on equal namespaces. A
+        # multi-agent store keeps each namespace apart during a store-wide pass.
         cfg: dict[str, Any] = {
             "run_consolidation": run_consolidation,
             "run_conflict_scan": run_conflict_scan,
@@ -1117,6 +1118,8 @@ class EmbeddedYantrikDBClient:
         }
         if consolidation_limit is not None:
             cfg["consolidation_limit"] = int(consolidation_limit)
+        if consolidation_namespace is not None:
+            cfg["consolidation_namespace"] = consolidation_namespace
         try:
             out = self._db.think(cfg)
         except Exception as e:
