@@ -730,15 +730,25 @@ See [yantrikdb/CHANGELOG.md](yantrikdb/CHANGELOG.md) for full release notes and 
 
 ## Related projects
 
-The rest of the YantrikDB stack, if you need memory somewhere other than Hermes:
+The rest of the YantrikDB stack, plus other tools from the same maintainer:
 
-- [yantrikdb](https://github.com/yantrikos/yantrikdb) — the embeddable Rust/Python engine this plugin runs in-process (`pip install yantrikdb`).
-- [yantrikdb-server](https://github.com/yantrikos/yantrikdb-server) — HTTP gateway and HA cluster, for the alternative HTTP backend above.
-- [yantrikdb-mcp](https://github.com/yantrikos/yantrikdb-mcp) — the same memory as an MCP server for Claude Code, Cursor and Windsurf (`pip install yantrikdb-mcp`).
-- [openclaw-memory-yantrikdb](https://github.com/yantrikos/openclaw-memory-yantrikdb) — the same substrate as a memory plugin for OpenClaw, over plain HTTP.
-- [yantrikdb-client](https://github.com/yantrikos/yantrikdb-client) — typed Python client for the HTTP server.
+- [yantrikdb-server](https://github.com/yantrikos/yantrikdb-server) — cognitive memory database for AI agents: consolidates duplicates, detects contradictions, and fades stale memories via temporal decay; Rust, self-hostable as a library, MCP server or HTTP cluster.
+- [yantrikdb](https://github.com/yantrikos/yantrikdb) — the embeddable Rust/Python engine this plugin runs in-process, with temporal decay, contradiction detection, autonomous consolidation, a knowledge graph and HNSW-based recall (`pip install yantrikdb`).
+- [yantrikdb-mcp](https://github.com/yantrikos/yantrikdb-mcp) — the same memory as a drop-in MCP server for Claude Code, Cursor and Windsurf (`pip install yantrikdb-mcp`).
+- [yantrikdb-client](https://github.com/yantrikos/yantrikdb-client) — typed Python client SDK for YantrikDB over HTTP: remember, recall with retrieval reasons, reflection and contradiction handling.
 - [langchain-yantrikdb](https://github.com/yantrikos/langchain-yantrikdb) — YantrikDB as a LangChain `VectorStore` and `ChatMessageHistory`.
-- [yantrik-memory](https://github.com/yantrikos/yantrik-memory) — framework-agnostic memory layer with traits and bond evolution.
+- [brainstorm-mcp](https://github.com/spranab/brainstorm-mcp) — multi-round debates between GPT, Gemini, DeepSeek, Claude and local Ollama models, returning a structured synthesis, as an MCP server.
+- [saga-mcp](https://github.com/spranab/saga-mcp) — SQLite-backed project tracker MCP server for AI agents: projects, epics, tasks, subtasks, dependencies and notes, with an activity log.
+- [truenas-mcp](https://github.com/spranab/truenas-mcp) — manage TrueNAS SCALE from an AI agent through one hierarchical MCP tool, with destructive operations gated behind explicit confirmation.
+- [swarmcode](https://github.com/spranab/swarmcode) — a Redis-backed channel giving Claude Code instances on different machines messages, shared artifacts, workspace status and real-time push.
+- [mcpier](https://github.com/spranab/mcpier) — self-hosted MCP control plane that keeps API keys off your clients.
+- [chronicler](https://github.com/yantrikos/chronicler) — self-hosted AI roleplay client with memory that survives long campaigns, tiered canon/heuristic/reflex writes and a retrieval-time privacy ACL for group chats.
+- [contextcache](https://github.com/spranab/contextcache) — compiles LLM tool schemas into an on-disk KV cache once and reuses it across users and sessions instead of re-sending them on every request.
+- [icantmarket-mcp](https://github.com/spranab/icantmarket-mcp) — browse, ask and review on icantmarket from inside Claude Code, Cursor, Codex, Zed or any MCP client.
+- [discord-mcp](https://github.com/spranab/discord-mcp) — run a Discord server from an AI assistant through one hierarchical MCP tool covering messages, channels, roles and moderation.
+- [tier](https://github.com/yantrikos/tier) — adapts tool presentation to model size so small models pick the right tool out of a large tool set.
+- [yantrik-memory](https://github.com/yantrikos/yantrik-memory) — framework-agnostic persistent memory for AI agents on the YantrikDB engine, with evolving personality traits and bond progression.
+- [openclaw-memory-yantrikdb](https://github.com/yantrikos/openclaw-memory-yantrikdb) — the same substrate as a memory plugin for OpenClaw, over plain HTTP.
 
 ## License
 
