@@ -69,7 +69,7 @@ The loop no other Hermes memory provider can do — the memory **notices what it
 
 Hermes fires `on_session_end` only at real session boundaries — CLI exit, `/reset`, gateway session expiry. An always-on deployment (a Pi, a Telegram or Discord gateway) can go a long time without one, so since **v0.12.0** maintenance and the self-directing gap-to-task loop also run on a cadence: every `YANTRIKDB_MAINTENANCE_CADENCE_TURNS` turns (default 40) once `YANTRIKDB_MAINTENANCE_MIN_INTERVAL_SECONDS` (default 1800) have passed. Both conditions must hold, it runs in the background, and never two at once. Set the cadence to `0` for session-end only.
 
-Maintenance looks for contradictions. It merges similar memories only with `YANTRIKDB_AUTO_CONSOLIDATE=true`: a merge joins the texts into one memory and takes the originals out of recall.
+Maintenance looks for contradictions. It merges similar memories only with `YANTRIKDB_AUTO_CONSOLIDATE=true`: a merge joins the texts into one memory and takes the originals out of recall. With `YANTRIKDB_CONSOLIDATION_NAMESPACE=<namespace>` (or the `consolidation_namespace` parameter of `yantrikdb_think`) the merge is limited to that one namespace — this needs the embedded backend and engine 0.32.0 or newer; with an HTTP server the merge is skipped, and on an older engine the merge is not run (the conflict scan and triggers still run). The engine's minimum of 10 active memories then counts inside that one namespace, so a namespace with fewer active memories merges nothing.
 
 ### More than one person talking to the agent?
 
