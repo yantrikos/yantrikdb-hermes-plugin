@@ -69,7 +69,7 @@ The loop no other Hermes memory provider can do — the memory **notices what it
 
 Hermes fires `on_session_end` only at real session boundaries — CLI exit, `/reset`, gateway session expiry. An always-on deployment (a Pi, a Telegram or Discord gateway) can go a long time without one, so since **v0.12.0** maintenance and the self-directing gap-to-task loop also run on a cadence: every `YANTRIKDB_MAINTENANCE_CADENCE_TURNS` turns (default 40) once `YANTRIKDB_MAINTENANCE_MIN_INTERVAL_SECONDS` (default 1800) have passed. Both conditions must hold, it runs in the background, and never two at once. Set the cadence to `0` for session-end only.
 
-Maintenance looks for contradictions. It merges similar memories only with `YANTRIKDB_AUTO_CONSOLIDATE=true`: a merge joins the texts into one memory and takes the originals out of recall. With `YANTRIKDB_CONSOLIDATION_NAMESPACE=<namespace>` (or the `consolidation_namespace` parameter of `yantrikdb_think`) the merge is limited to that one namespace — this needs the embedded backend and engine 0.32.0 or newer; with an HTTP server the merge is skipped, and on an older engine the merge is not run (the conflict scan and triggers still run). The engine's minimum of 10 active memories then counts inside that one namespace, so a namespace with fewer active memories merges nothing.
+Maintenance looks for contradictions. It merges similar memories only with `YANTRIKDB_AUTO_CONSOLIDATE=true`: a merge joins the texts into one memory and takes the originals out of recall. Merged to `main` but not yet in a tagged release: `YANTRIKDB_CONSOLIDATION_NAMESPACE=<namespace>` (or the `consolidation_namespace` parameter of `yantrikdb_think`) will limit the merge to that one namespace — needing the embedded backend and engine 0.32.0 or newer; with an HTTP server the merge would be skipped, and on an older engine the merge would not run (the conflict scan and triggers still run). The engine's minimum of 10 active memories would then count inside that one namespace, so a namespace with fewer active memories merges nothing. Until this ships, `YANTRIKDB_AUTO_CONSOLIDATE=true` merges store-wide.
 
 ### More than one person talking to the agent?
 
@@ -126,12 +126,12 @@ Mounting is refused when a pack's vectors come from a different embedding space 
 
 ### Context cost
 
-Tool schemas are re-sent on every request, so the tool surface is a per-turn cost. Since v0.10.0 the default profile is `core` — 9 tools — instead of all 22. (Tool counts verified against `CORE_TOOL_NAMES`/`ALL_TOOL_SCHEMAS` in `yantrikdb/__init__.py` as of v0.32.0, with skills, packs and fleet view off, their defaults. v0.28.0 added `yantrikdb_links` and v0.29.0 added `yantrikdb_reject_recalled` to both; v0.32.0 added `yantrikdb_get_memory` and `yantrikdb_correct` to `full` only. Both get one more, `yantrikdb_session`, while the conversation ledger is on, which is the default in embedded mode since v0.38.0. The ≈tokens/turn figures below were measured at 8 and 19 tools, before those two additions, and haven't been re-measured.)
+Tool schemas are re-sent on every request, so the tool surface is a per-turn cost. Since v0.10.0 the default profile is `core` — 9 tools (`CORE_TOOL_NAMES`) against 22 for `full` (`ALL_TOOL_SCHEMAS` minus skills/packs/fleet view, all off by default) — plus one more, `yantrikdb_session`, whenever the conversation ledger is reachable (`capture` is `conversation` or `full`, and `mode` is `embedded`). That's the actual default in embedded mode since v0.38.0, so an out-of-the-box install sees 10 tools under `core` and 23 under `full`; with the ledger off (`YANTRIKDB_CAPTURE=user`, or the HTTP backend, which has no ledger) it's 9 and 22. (Counts verified by calling `get_tool_schemas()` against v0.40.0's default config, and against `CORE_TOOL_NAMES`/`ALL_TOOL_SCHEMAS` in `yantrikdb/__init__.py`. v0.28.0 added `yantrikdb_links` and v0.29.0 added `yantrikdb_reject_recalled` to both; v0.32.0 added `yantrikdb_get_memory` and `yantrikdb_correct` to `full` only. The ≈tokens/turn figures below were measured at 8 and 19 tools, before any of these additions, and haven't been re-measured.)
 
-| `YANTRIKDB_TOOL_PROFILE` | tools | ≈ tokens/turn |
+| `YANTRIKDB_TOOL_PROFILE` | tools (embedded default, ledger on) | ≈ tokens/turn |
 |---|---|---|
-| `core` (default) | 9 | ~1,725 at 8 tools |
-| `full` | 22 | ~3,606 at 19 tools |
+| `core` (default) | 10 | ~1,725 at 8 tools |
+| `full` | 23 | ~3,606 at 19 tools |
 
 Nothing is disabled by `core`: `think()` runs automatically at session end, conflicts/hygiene/gaps surface in the system prompt, and the remaining tools are operator diagnostics that stay fully callable. Set `full` to expose them to the model.
 
@@ -145,7 +145,7 @@ Six skills from prior sessions, color-coded by type. Session 1: the agent adds a
 
 ![LLM-driven skill lifecycle](./assets/demos/skill-lifecycle/demo_llm.gif)
 
-`gpt-4o-mini` receives the plugin's 15 tool schemas via OpenAI's chat-completions API and chooses when to call each one. In session 1 it autonomously picks the `skill_id` (`release.yantrikos.clean`), `applies_to` tags, and body for a workflow it just learned. In session 2 — fresh provider instance, same substrate — it searches the substrate, finds the skill, follows it, and records an outcome. Two real rids land. The autonomy loop closes in ~10 seconds.
+`gpt-4o-mini` receives the plugin's 11 tool schemas via OpenAI's chat-completions API and chooses when to call each one. In session 1 it autonomously picks the `skill_id` (`release.yantrikos.clean`), `applies_to` tags, and body for a workflow it just learned. In session 2 — fresh provider instance, same substrate — it searches the substrate, finds the skill, follows it, and records an outcome. Two real rids land. The autonomy loop closes in ~10 seconds.
 
 Sources: [`demo_llm.py`](./assets/demos/skill-lifecycle/demo_llm.py) + [`transcript-llm.txt`](./assets/demos/skill-lifecycle/transcript-llm.txt) + [`demo_llm.tape`](./assets/demos/skill-lifecycle/demo_llm.tape) for rendering. A scripted (no API key required) deterministic version is also included: [`demo.py`](./assets/demos/skill-lifecycle/demo.py) / [`demo.gif`](./assets/demos/skill-lifecycle/demo.gif).
 
@@ -389,7 +389,7 @@ YANTRIKDB_TOKEN=ydb_abc123...
 EOF
 ```
 
-Same plugin, same 8 tools, same hooks, same provider contract — just talks HTTP to a separately-managed server instead of running the engine in-process.
+Same plugin, same 9 tools, same hooks, same provider contract — just talks HTTP to a separately-managed server instead of running the engine in-process.
 
 ### Running several agents on one host
 
@@ -420,7 +420,7 @@ The differentiator versus other Hermes memory plugins is not the vector store �
 | Why did a memory rank? | ¯\\_(ツ)_/¯ | every `recall()` result carries a `why_retrieved` reason list |
 | Cross-entity recall | semantic-only | graph edges from `relate()` boost related memories |
 
-Nine tools exposed to the agent by default — the `core` profile (see [Context cost](#context-cost) below for the full accounting): `yantrikdb_remember`, `_recall`, `_forget`, `_reject_recalled`, `_links`, `_relate`, `_conflicts`, `_resolve_conflict`, `_tasks`. Nothing else loses functionality by staying out of `core`: `_think` runs automatically at session end, conflicts/hygiene surface in the system prompt regardless of profile, and `_stats`, `_get_memory`, `_correct`, and the trigger-lifecycle tools (`_pending_triggers`, `_acknowledge_trigger`, `_dismiss_trigger`, `_act_on_trigger`, v0.4.13+) are one `YANTRIKDB_TOOL_PROFILE=full` away. Three additional **opt-in** skill tools (v0.3.0+): `_skill_search`, `_skill_define`, `_skill_outcome` — see [Skills](#skills-opt-in-v030) below.
+Ten tools exposed to the agent by default in embedded mode — the `core` profile's nine, plus `yantrikdb_session` whenever the conversation ledger is on, which is the default since v0.38.0 (see [Context cost](#context-cost) below for the full accounting): `yantrikdb_remember`, `_recall`, `_forget`, `_reject_recalled`, `_links`, `_relate`, `_conflicts`, `_resolve_conflict`, `_tasks`, `_session`. With the ledger off, or on the HTTP backend, it's those same nine without `_session`. Nothing else loses functionality by staying out of `core`: `_think` runs automatically at session end, conflicts/hygiene surface in the system prompt regardless of profile, and `_stats`, `_get_memory`, `_correct`, and the trigger-lifecycle tools (`_pending_triggers`, `_acknowledge_trigger`, `_dismiss_trigger`, `_act_on_trigger`, v0.4.13+) are one `YANTRIKDB_TOOL_PROFILE=full` away. Three additional **opt-in** skill tools (v0.3.0+): `_skill_search`, `_skill_define`, `_skill_outcome` — see [Skills](#skills-opt-in-v030) below.
 
 ### Tool response envelope (v0.4.16+)
 
@@ -512,7 +512,7 @@ turn a correction into a no-op.
 - **`yantrikdb_reject_recalled(rids)`** marks recalled results irrelevant and sends the label to the engine's `recall_feedback`, the same call `recall(reinforce=[...])` now also makes. Previously `reinforce` only bumped a local JSON sidecar — the engine's own learning loop never received a label, so it could report having insufficient feedback to tune ranking even with real recall traffic already happening. Embedded-only, like the other link/correction primitives above.
 - **Write provenance.** Every new `yantrikdb_remember` write now carries `temporal_kind` (default `observation`; `rule` for a skill definition) and `confidence_basis` (default `asserted`), in the record's metadata; explicit values always win and a partial claim is completed rather than overwritten. Existing records are not backfilled — a deliberate cut, not a migration, since inventing provenance for old writes would repeat the problem it's meant to fix.
 
-`yantrikdb_reject_recalled` is in the core tool set (core 9 / full 22 tools).
+`yantrikdb_reject_recalled` is in the core tool set (core 9 / full 22 tools before the `yantrikdb_session` addition — see [Context cost](#context-cost)).
 
 ### Compared to other Hermes memory providers
 
@@ -654,14 +654,14 @@ python benchmarks/run_recall_bench.py            # baseline
 python benchmarks/run_recall_bench.py --reinforce  # + self-tuning lift
 ```
 
-Current run (bundled `potion-2M` embedder, deterministic):
+Current run (bundled `potion-2M` embedder, deterministic, engine 0.32.1):
 
 | metric | @1 | @3 | @5 |
 |---|---|---|---|
-| recall | 0.865 | 1.000 | 1.000 |
-| answer-containment | 0.865 | 1.000 | 1.000 |
+| recall | 0.973 | 1.000 | 1.000 |
+| answer-containment | 0.973 | 1.000 | 1.000 |
 
-**MRR 0.928.** With `--reinforce`, reinforcing each query's gold memory lifts recall@1 to 0.865 and MRR to 0.928 — a measurable self-tuning gain that the loop produces on its own. `tests/test_recall_benchmark.py` asserts conservative floors so a ranking regression fails CI (it skips when the native engine wheel isn't installed). Extend the corpus to benchmark against your own data. Details: **[benchmarks/README.md](benchmarks/README.md)**.
+**MRR 0.987.** `--reinforce` shows no further lift on this corpus as of engine 0.32.1 (+0.0%): baseline recall is already close to the ceiling this fixed 40-memory/37-query set can show, so reinforcement has little room left to move it. `tests/test_recall_benchmark.py` asserts conservative floors so a ranking regression fails CI (it skips when the native engine wheel isn't installed). Extend the corpus to benchmark against your own data — and to see a reinforcement delta again, since this one no longer shows one. Details: **[benchmarks/README.md](benchmarks/README.md)**.
 
 ## Running the tests
 
@@ -712,7 +712,7 @@ YANTRIKDB_INTEGRATION_TOKEN=ydb_... \
 | v0.39.1 | 2026-12-31 | `hermes memory setup` works again after a catalog or Git install |
 | v0.40.0 | 2027-01-01 | Engine 0.32.x |
 
-73 tagged releases in total; every one is in the [CHANGELOG](yantrikdb/CHANGELOG.md) (v0.27.2 was never tagged separately; it ships inside v0.28.0).
+74 tagged releases in total; every one is in the [CHANGELOG](yantrikdb/CHANGELOG.md) (v0.27.2 was never tagged separately; it ships inside v0.28.0).
 
 ### Durability signals
 
@@ -720,7 +720,7 @@ The maintainer doesn't promise "I won't quit" — promises like that aren't test
 
 - Every release ships with tests + CI (Python 3.11 / 3.12 / 3.13 / 3.14) + tagged CHANGELOG + a publish gate where the full test suite + ruff + mypy must pass before the wheel uploads to PyPI.
 - First user issue on this repo (multilingual embedding support) was filed and shipped to PyPI the same day — 25 minutes from raised to released.
-- Underlying yantrikdb engine: ~4.3k/mo PyPI downloads (pypistats `overall`, trailing 30 days); flagship server repo has 182 GitHub stars. Cross-stack ownership (engine + HTTP server + MCP server + this plugin) — 8+ months of parallel maintenance, not a one-week hobby.
+- Underlying yantrikdb engine: ~7.3k/mo PyPI downloads (pypistats `overall`, trailing 30 days); flagship server repo has 186 GitHub stars. Cross-stack ownership (engine + HTTP server + MCP server + this plugin) — 10+ months of parallel maintenance, not a one-week hobby.
 - Independent recognition: accepted into the [Cursor Directory](https://cursor.directory/plugins/yantrikdb) (300k+ developer reach) and (sibling project) the Anthropic MCP Directory.
 - Substrate design deposited as a peer-citable preprint: [10.5281/zenodo.20128887](https://doi.org/10.5281/zenodo.20128887).
 
