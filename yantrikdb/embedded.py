@@ -269,6 +269,32 @@ def find_engine_ext_path() -> str | None:
     return None
 
 
+def engine_supports_consolidation_namespace() -> bool:
+    """True when the installed engine's think() accepts ``consolidation_namespace``.
+
+    Engine 0.32.0 added the key (``crates/yantrikdb-python/src/py_engine/
+    cognition.rs``, its KNOWN list); engines before that reject unknown think()
+    config keys since 0.15.0, so sending it on an older engine turns every
+    maintenance pass into a hard failure. The version is read from the engine
+    distribution's metadata — not by importing ``yantrikdb``, which this plugin
+    package also shadows. Unknown or unparseable means unsupported: a scoped
+    merge must never silently become a store-wide one.
+    """
+    try:
+        from importlib import metadata as _ilm
+
+        raw = _ilm.version("yantrikdb")
+    except Exception:
+        return False
+    parts: list[int] = []
+    for chunk in str(raw).split("."):
+        digits = "".join(ch for ch in chunk if ch.isdigit())
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts) >= (0, 32)
+
+
 def _with_default_provenance(metadata: Any, *, temporal_kind: str = "observation",
                              basis: str = "asserted", author: str | None = None,
                              mechanism: str | None = None) -> Any:
@@ -425,6 +451,11 @@ class EmbeddedYantrikDBClient:
     # recall(rerank=True) is accepted; whether it reranks depends on the engine
     # (set_reranker, 0.26.0+) and the [rerank] extra, and the response says so.
     supports_rerank = True
+
+    @property
+    def supports_consolidation_namespace(self) -> bool:
+        """Engine >= 0.32.0 can limit the consolidation phase to one namespace."""
+        return engine_supports_consolidation_namespace()
 
     def __init__(self, config: YantrikDBConfig) -> None:
         self.config = config
@@ -1094,21 +1125,32 @@ class EmbeddedYantrikDBClient:
         run_pattern_mining: bool = False,
         run_personality: bool = False,
         consolidation_limit: int | None = None,
+        consolidation_namespace: str | None = None,
     ) -> dict[str, Any]:
-        # NO `namespace` KEY HERE, and no namespace parameter — see issue #87.
-        # `think()` is store-wide on every backend and always has been. The
-        # engine's ThinkConfig has no namespace field, and the server's
-        # /v1/think body parser ignores the key, so passing it never scoped
-        # anything; it was silently dropped. Engine 0.15.0 then made the
-        # binding reject unknown config keys, which turned that silent no-op
-        # into a hard failure and took embedded self-maintenance down
-        # completely — undetected, because the caller logged it at DEBUG.
+        # NO bare `namespace` KEY HERE, and no namespace parameter — see issue
+        # #87. think() is store-wide; a bare `namespace` was silently dropped
+        # until engine 0.15.0 made the binding reject unknown config keys.
         #
-        # Dropping it costs no isolation. Namespace safety lives BELOW
-        # think(), not in its arguments: consolidation groups candidates by
-        # namespace before clustering, and the conflict scans join on equal
-        # namespaces. A multi-agent store consolidates each namespace on its
-        # own during one store-wide pass.
+        # What exists since engine 0.32.0 is narrower: `consolidation_namespace`
+        # scopes the **consolidation phase only** (with its min_active_memories
+        # gate and its own scan cursor); every other phase stays store-wide.
+        # It is sent only when the caller sets it, because engines before
+        # 0.32.0 reject the key as unknown and a final think() would fail.
+        #
+        # Namespace safety for the other phases lives BELOW think(), not in its
+        # arguments: consolidation groups candidates by namespace before
+        # clustering. The conflict scan and trigger checks have no namespace
+        # scope on this call; see yantrikos/yantrikdb#483.
+        namespace = (consolidation_namespace or "").strip()
+        if namespace and run_consolidation and not self.supports_consolidation_namespace:
+            # Fail closed: an engine that cannot be told the scope would merge
+            # the whole store. Nothing is sent; the caller decides what next.
+            raise YantrikDBClientError(
+                "the installed yantrikdb engine can't limit a merge to one "
+                "namespace; nothing was merged. Engine 0.32.0 or newer is "
+                "required for consolidation_namespace; run the pass without "
+                "consolidation instead."
+            )
         cfg: dict[str, Any] = {
             "run_consolidation": run_consolidation,
             "run_conflict_scan": run_conflict_scan,
@@ -1117,6 +1159,8 @@ class EmbeddedYantrikDBClient:
         }
         if consolidation_limit is not None:
             cfg["consolidation_limit"] = int(consolidation_limit)
+        if namespace and run_consolidation:
+            cfg["consolidation_namespace"] = namespace
         try:
             out = self._db.think(cfg)
         except Exception as e:

@@ -336,6 +336,11 @@ class YantrikDBConfig:
     # the originals out of recall, and from engine 0.31 forgetting that memory
     # erases them for good. The agent can still ask for a merge.
     auto_consolidate: bool = False
+    # Scope of the consolidation phase inside think(), engine >= 0.32.0 only.
+    # Empty = store-wide (unchanged). Sent to the engine only when non-empty,
+    # because engines before 0.32.0 reject the config key as unknown (the
+    # binding rejects unknown think() keys since 0.15.0).
+    consolidation_namespace: str = ""
     # v0.4.15+ — after session-end think() emits triggers, automatically
     # acknowledge each pending trigger so the queue doesn't accumulate
     # across sessions for users who don't implement a consumer loop. Uses
@@ -831,6 +836,9 @@ class YantrikDBConfig:
             identity_map_path=_profile_env("YANTRIKDB_IDENTITY_MAP_PATH", ""),
             identity_map_json=_profile_env("YANTRIKDB_IDENTITY_MAP_JSON", ""),
             namespace=_profile_env("YANTRIKDB_NAMESPACE", DEFAULT_NAMESPACE),
+            consolidation_namespace=_profile_env(
+                "YANTRIKDB_CONSOLIDATION_NAMESPACE", ""
+            ).strip(),
             top_k=_parse_int(_profile_env("YANTRIKDB_TOP_K"), DEFAULT_TOP_K),
             connect_timeout=_parse_float(
                 _profile_env("YANTRIKDB_CONNECT_TIMEOUT"), DEFAULT_CONNECT_TIMEOUT,
@@ -1132,6 +1140,10 @@ class YantrikDBClient:
     # yantrikdb-server's RecallRequest has no rerank field (its rerank stage is
     # an identity seam), so the provider never asks this backend to rerank.
     supports_rerank = False
+    # The HTTP think endpoint cannot limit a merge to one namespace: the
+    # server parses only the keys it knows and drops `consolidation_namespace`
+    # silently, so a scoped merge request would run store-wide. Fail closed.
+    supports_consolidation_namespace = False
 
     def __init__(self, config: YantrikDBConfig, session: Session | None = None):
         self.config = config
@@ -1420,11 +1432,23 @@ class YantrikDBClient:
         run_pattern_mining: bool = False,
         run_personality: bool = False,
         consolidation_limit: int | None = None,
+        consolidation_namespace: str | None = None,
     ) -> dict[str, Any]:
-        # No `namespace` in the body — the server's /v1/think parser never
-        # read it, so sending it only ever looked like scoping. Kept in
-        # lockstep with the embedded backend so the two cannot drift; see
-        # the note on EmbeddedYantrikDBClient.think and issue #87.
+        # No bare `namespace` in the body — think() is store-wide, and the
+        # server's /v1/think parser never read that key (issue #87).
+        #
+        # `consolidation_namespace` is deliberately NOT sent here. The server's
+        # think parser drops keys it does not know without an error, so a
+        # scoped merge would merge the whole store while the caller believes
+        # only one namespace is touched. Fail closed: refuse the merge before
+        # sending anything, and say that nothing was merged.
+        namespace = (consolidation_namespace or "").strip()
+        if namespace and run_consolidation:
+            raise YantrikDBClientError(
+                "this server can't limit a merge to one namespace; nothing was "
+                "merged. Use the embedded backend (engine 0.32.0 or newer) or "
+                "run the pass without consolidation."
+            )
         body: dict[str, Any] = {
             "run_consolidation": run_consolidation,
             "run_conflict_scan": run_conflict_scan,

@@ -3,6 +3,22 @@
 All notable changes to the YantrikDB Hermes memory plugin.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); semantic versioning. Distributed standalone per Hermes maintainer guidance (PR #9989 closed 2026-05-13).
 
+## [Unreleased]
+
+### Added
+
+- **Scoped consolidation: `YANTRIKDB_CONSOLIDATION_NAMESPACE` and the
+  `consolidation_namespace` parameter of `yantrikdb_think`.** With
+  `YANTRIKDB_AUTO_CONSOLIDATE=true` the merge is limited to one namespace;
+  the conflict scan and trigger phases stay store-wide. It works with the
+  embedded backend and engine 0.32.0 or newer; with an HTTP server the merge
+  is skipped (maintenance logs a warning once, an explicit tool call returns
+  an error and merges nothing), and the same applies to embedded engines
+  before 0.32.0. The engine's minimum of 10 active memories then counts
+  inside that one namespace, so a namespace with fewer active memories merges
+  nothing. Nothing changes unless the setting is used; auto-consolidation
+  remains off by default.
+
 ## [0.40.0] — 2027-01-01 — engine 0.32
 
 ### Changed
